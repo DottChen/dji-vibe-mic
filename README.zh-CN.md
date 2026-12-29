@@ -1,6 +1,8 @@
 <p align="center">
-  <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases"><img src="docs/images/hero.png" width="100%" alt="Vibe Mic 3，用 DJI Mic 3 发射器在 Mac 上按 Fn、回车和 ⌘Z"></a>
+  <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/tag/mic3-v0.1.0"><img src="docs/images/hero.png" width="100%" alt="Vibe Mic 3，用 DJI Mic 3 发射器在 Mac 上按 Fn、回车和 ⌘Z"></a>
 </p>
+
+<p align="center"><strong><a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/download/mic3-v0.1.0/Vibe-Mic-3-0.1.0-macOS-arm64-notarized.zip">下载 Mac 版</a></strong> <sub> Apple 芯片，macOS 26 及以上 | 已通过 Apple 公证</sub></p>
 
 <h3 align="center">复制下面这句话，发给你的编程助手</h3>
 
@@ -13,14 +15,14 @@
 <!-- badges:start -->
 <p align="center">
   <a href="https://github.com/JosssphZhou/dji-vibe-mic/stargazers"><img src="https://img.shields.io/github/stars/JosssphZhou/dji-vibe-mic" alt="GitHub 星标"></a>
-  <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases"><img src="https://img.shields.io/badge/Vibe_Mic_3-0.1.0-ef8118" alt="Vibe Mic 3 0.1.0"></a>
+  <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/tag/mic3-v0.1.0"><img src="https://img.shields.io/badge/Vibe_Mic_3-0.1.0-ef8118" alt="Vibe Mic 3 0.1.0"></a>
   <img src="https://img.shields.io/badge/macOS-26%2B-26282b" alt="macOS 26 及以上">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-26282b" alt="MIT 许可"></a>
 </p>
 <!-- badges:end -->
 
 <p align="center">
-  <a href="README.md">English</a> | 简体中文 | <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases">下载</a> | <a href="TESTING.md">测试方法</a>
+  <a href="README.md">English</a> | 简体中文 | <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/tag/mic3-v0.1.0">版本说明</a> | <a href="TESTING.md">测试方法</a>
 </p>
 
 <p align="center">
@@ -57,7 +59,7 @@ Vibe Mic 3 是一个 macOS 菜单栏应用，让你用发射器上的两个按�
 
 ### 在 Mac 上安装
 
-在[版本页](https://github.com/JosssphZhou/dji-vibe-mic/releases)查看适用于 Apple 芯片的安装包，也可以按下方步骤编译。需要 macOS 26 或以上版本。
+[下载 Vibe Mic 3 v0.1.0](https://github.com/JosssphZhou/dji-vibe-mic/releases/download/mic3-v0.1.0/Vibe-Mic-3-0.1.0-macOS-arm64-notarized.zip)，解压后将应用拖入「应用程序」。这个预发布版适用于 Apple 芯片和 macOS 26 及以上版本，已使用 Developer ID 签名并通过 Apple 公证。
 
 1. 用 USB 数据线连接一台 DJI Mic 3 接收器（`2ca3:4015`），配对一个发射器。应用每次打开都保持暂停。若旧版 dji-vibe-mic 或 Mic3 Power 仍在运行，新版会等待你自行退出旧版。
 2. 只使用 Fn 时，关闭两个电源键映射即可。要用电源键，请在接收器的发射器设置里开启「按键内录生效」和「按键降噪生效」，关闭循环内录、开机自动内录和低电量自动内录，确认剩余空间充足。应用保留这些选项和振动设置。
