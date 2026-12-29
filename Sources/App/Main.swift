@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import RemoteCore
 import SwiftUI
 
@@ -10,6 +11,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private lazy var model = AppModel(preview: preview)
   private lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   private var window: NSWindow?
+  private var languageObserver: AnyCancellable?
   private var sessionInactive = false
   private var asleep = false
   private var closing = false
@@ -34,6 +36,13 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let menu = NSMenu()
     menu.delegate = self
     item.menu = menu
+    languageObserver = model.$language.removeDuplicates().sink { [weak self] _ in
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.window?.title = self.model.windowTitle
+        self.updateIcon()
+      }
+    }
     updateIcon()
     show()
     guard !preview else { return }
@@ -79,20 +88,44 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func row(_ title: String, _ action: Selector? = nil, key: String = "") {
       menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = self
     }
+    let lang = model.language
     row("Vibe Mic 3")
-    row("USB 接收器    " + model.receiver)
-    row("电源键    " + model.power)
+    row(lang.text("USB 接收器", "USB receiver") + "    " + model.receiver)
+    row(lang.text("电源键", "Power button") + "    " + model.power)
     menu.addItem(.separator())
-    for (title, action) in zip(["配对键单击", "电源键单击", "电源键双击"], TapAction.allCases) {
-      let key = model.bindings.enabled(action) ? model.bindings[action].keycaps.joined() : "已关闭"
-      row(title + "    " + key)
+    for action in TapAction.allCases {
+      let key =
+        model.bindings.enabled(action)
+        ? model.bindings[action].keycaps(in: lang).joined() : lang.text("已关闭", "Off")
+      row(action.title(lang) + "    " + key)
     }
     menu.addItem(.separator())
-    row("按键设置…", #selector(show), key: ",")
+    row(lang.text("按键设置…", "Shortcuts…"), #selector(show), key: ",")
+    let picker = NSMenu()
+    for language in AppLanguage.allCases {
+      let choice = picker.addItem(
+        withTitle: language.text("中文", "English"),
+        action: #selector(changeLanguage(_:)), keyEquivalent: "")
+      choice.target = self
+      choice.representedObject = language.rawValue
+      choice.state = language == lang ? .on : .off
+    }
+    let languageItem = menu.addItem(
+      withTitle: lang.text("语言", "Language"), action: nil, keyEquivalent: "")
+    languageItem.submenu = picker
     if !model.conflict && !preview {
-      row(model.running ? "暂停监听" : "开始监听", #selector(toggle))
+      row(
+        model.running ? lang.text("暂停监听", "Pause") : lang.text("开始监听", "Start listening"),
+        #selector(toggle))
     }
-    row("退出 Vibe Mic 3", #selector(quit), key: "q")
+    row(lang.text("退出 Vibe Mic 3", "Quit Vibe Mic 3"), #selector(quit), key: "q")
+  }
+
+  @objc private func changeLanguage(_ item: NSMenuItem) {
+    guard let raw = item.representedObject as? String, let lang = AppLanguage(rawValue: raw) else {
+      return
+    }
+    model.setLanguage(lang)
   }
 
   func menuDidClose(_ menu: NSMenu) { model.menuVisible(false) }
@@ -102,15 +135,32 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
   @objc private func quit() { NSApp.terminate(nil) }
 
+  static func makeWindow(model: AppModel) -> NSWindow {
+    let rect = NSRect(origin: .zero, size: Studio.size)
+    let pane = NSWindow(
+      contentRect: rect,
+      styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
+      backing: .buffered, defer: false)
+    pane.title = model.windowTitle
+    pane.titleVisibility = .hidden
+    pane.titlebarAppearsTransparent = true
+    pane.titlebarSeparatorStyle = .none
+    pane.appearance = NSAppearance(named: .darkAqua)
+    pane.backgroundColor = .black
+    pane.isReleasedWhenClosed = false
+    let host = NSHostingView(rootView: SettingsView(model: model))
+    host.safeAreaRegions = []
+    host.sizingOptions = []
+    host.frame = rect
+    pane.contentView = host
+    pane.setContentSize(Studio.size)
+    return pane
+  }
+
   @objc private func show() {
     if window == nil {
-      let host = NSHostingController(rootView: SettingsView(model: model))
-      let pane = NSWindow(contentViewController: host)
-      pane.styleMask = [.titled, .closable, .miniaturizable]
-      pane.title = preview ? "Vibe Mic 3 离线预览" : "按键设置"
-      pane.isReleasedWhenClosed = false
-      pane.center()
-      window = pane
+      window = Self.makeWindow(model: model)
+      window?.center()
     }
     NSApp.activate(ignoringOtherApps: true)
     window?.makeKeyAndOrderFront(nil)
@@ -127,5 +177,13 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     closing = true
     model.shutdown { NSApp.reply(toApplicationShouldTerminate: true) }
     return .terminateLater
+  }
+}
+
+extension AppModel {
+  var windowTitle: String {
+    preview
+      ? language.text("Vibe Mic 3 离线预览", "Vibe Mic 3 Offline Preview")
+      : language.text("Vibe Mic 3 按键设置", "Vibe Mic 3 Shortcuts")
   }
 }

@@ -6,6 +6,8 @@
     <string>6.0</string>
     <key>CFBundleIdentifier</key>
     <string>io.github.dji-vibe-mic.mic3</string>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
     <key>CFBundleName</key>
     <string>Vibe Mic 3</string>
     <key>CFBundleDisplayName</key>
@@ -17,9 +19,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.1.0</string>
+    <string>0.2.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>26.0</string>
     <key>LSMultipleInstancesProhibited</key>

@@ -8,7 +8,7 @@ import RemoteCore
 final class Receiver {
     private static let vendor = 0x2ca3
     private static let product = 0x4015
-    private let status: (String) -> Void
+    private let status: (DeviceStatus) -> Void
     private let tap: () -> Void
     private var timer: Timer?
     private var manager: IOHIDManager?
@@ -16,9 +16,9 @@ final class Receiver {
     private var port: UInt32?
     private var pulse = Pulse()
     private var origin: (pid: pid_t, time: Int)?
-    private var lastStatus: String?
+    private var lastStatus: DeviceStatus?
 
-    init(status: @escaping (String) -> Void, tap: @escaping () -> Void) {
+    init(status: @escaping (DeviceStatus) -> Void, tap: @escaping () -> Void) {
         self.status = status
         self.tap = tap
     }
@@ -42,10 +42,10 @@ final class Receiver {
 
     isolated deinit { stop() }
 
-    private func report(_ text: String) {
-        guard lastStatus != text else { return }
-        lastStatus = text
-        status(text)
+    private func report(_ value: DeviceStatus) {
+        guard lastStatus != value else { return }
+        lastStatus = value
+        status(value)
     }
 
     private enum Inventory: Equatable {
@@ -78,13 +78,13 @@ final class Receiver {
         guard timer != nil else { return }
         guard IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted else {
             close()
-            report("需要输入监控权限")
+            report(.inputMonitoring)
             return
         }
         switch Self.inventory() {
-        case .none: close(); report("等待 USB 接收器")
-        case .multiple: close(); report("请只连接一个接收器")
-        case .unavailable: close(); report("无法识别接收器，正在重试")
+        case .none: close(); report(.waitingForReceiver)
+        case .multiple: close(); report(.multipleReceivers)
+        case .unavailable: close(); report(.unavailable)
         case .single(let location):
             guard port != location || source == nil else { return }
             close()
@@ -112,7 +112,7 @@ final class Receiver {
                 guard result == kIOReturnSuccess else { owner.failed(); return }
                 owner.source = device
                 owner.pulse.reset(at: Receiver.now)
-                owner.report("USB 接收器已连接")
+                owner.report(.connected)
             }
         }, context)
         IOHIDManagerRegisterDeviceRemovalCallback(hid, { context, _, _, device in
@@ -122,7 +122,7 @@ final class Receiver {
                 guard owner.source == device else { return }
                 owner.source = nil
                 owner.origin = nil
-                owner.report("等待 USB 接收器")
+                owner.report(.waitingForReceiver)
             }
         }, context)
         IOHIDManagerRegisterInputValueCallback(hid, { context, result, _, value in
@@ -138,16 +138,16 @@ final class Receiver {
         IOHIDManagerScheduleWithRunLoop(hid, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
         guard IOHIDManagerOpen(hid, IOOptionBits(kIOHIDOptionsTypeSeizeDevice)) == kIOReturnSuccess else {
             close()
-            report("接收器不可用，正在重试")
+            report(.retrying)
             return
         }
-        if source == nil { report("正在连接接收器") }
+        if source == nil { report(.connecting) }
     }
 
     private func failed() {
         source = nil
         origin = nil
-        report("接收器不可用，正在重试")
+        report(.retrying)
     }
 
     private func close() {

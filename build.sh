@@ -27,7 +27,11 @@ embedded="$out/Frameworks/$library"
 install_name="@executable_path/../Frameworks/$library"
 mkdir -p "$out/MacOS" "$out/Resources/Licenses" "$out/Frameworks"
 cp -X Resources/Info.plist "$out/"
-cp -X Resources/AppIcon.icns "$out/Resources/"
+cp -X Resources/{AppIcon.icns,Transmitter.metal,Transmitter.png,Inlay.png} "$out/Resources/"
+for region in en zh-Hans; do
+    mkdir -p "$out/Resources/$region.lproj"
+    cp -X "Resources/$region.lproj/InfoPlist.strings" "$out/Resources/$region.lproj/"
+done
 cp -X Licenses/*.txt "$out/Resources/Licenses/"
 cp -X NOTICE.md "$out/Resources/"
 

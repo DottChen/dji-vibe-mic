@@ -91,28 +91,65 @@ extension MenuApp {
     print(
       "PASS focus, modifiers, text roles, secure fields, Return, Fn timing, action routing, expiry, preview isolation"
     )
+    checkLanguage()
     if CommandLine.arguments.contains("--render") { render() }
+  }
+
+  // --render also exercises the real Metal pipeline instead of accepting the fallback image.
+  private static func checkTransmitter() {
+    precondition(MemoryLayout<MicPose>.stride == 8 * MemoryLayout<Float>.stride)
+    let renderer: TransmitterRenderer
+    do { renderer = try TransmitterRenderer() } catch {
+      preconditionFailure("Metal unavailable: \(error)")
+    }
+    let neutral = MicPose()
+    func pixels(_ pose: MicPose) -> Data {
+      let image = renderer.render(pose, side: 224)!
+      let data = image.dataProvider!.data! as Data
+      precondition(data.count == 224 * 224 * 4)
+      let opaque = stride(from: 3, to: data.count, by: 4).filter { data[$0] == 255 }.count
+      precondition((9000...40000).contains(opaque))
+      return data
+    }
+    let resting = pixels(neutral)
+    let power = pixels(MicPose(power: 1))
+    let link = pixels(MicPose(link: 1))
+    precondition(resting != link && resting != power && power != link)
+    let rear = MicPose(yaw: .pi - 0.6, pitch: -0.38)
+    precondition(pixels(rear) != resting)
+    precondition(pixels(MicPose(yaw: -.pi / 2)) != resting)
+    let upper = CGPoint(x: 230, y: 164)
+    let lower = CGPoint(x: 215, y: 221)
+    precondition(neutral.button(at: upper, size: 296, double: false) == .send)
+    precondition(neutral.button(at: upper, size: 296, double: true) == .undo)
+    precondition(neutral.button(at: lower, size: 296, double: false) == .dictate)
+    precondition(neutral.button(at: .zero, size: 296, double: false) == nil)
+    precondition(rear.button(at: upper, size: 296, double: false) == nil)
+    print("PASS Metal model, three orientations, distinct switches and projected hit targets")
   }
 
   // Render the real AppKit controls, without displaying a window or capturing the desktop.
   private static func render() {
     let app = NSApplication.shared
     app.setActivationPolicy(.prohibited)
-    for dark in [false, true] {
-      let view = NSHostingView(rootView: SettingsView(model: AppModel(preview: true)))
-      let rect = NSRect(x: 0, y: 0, width: 560, height: 580)
-      let pane = NSWindow(
-        contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
-      pane.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-      pane.contentView = view
-      view.frame = rect
+    checkTransmitter()
+    let model = AppModel(preview: true)
+    let pane = makeWindow(model: model)
+    let view = pane.contentView!
+    let rect = NSRect(origin: .zero, size: Studio.size)
+    for language in AppLanguage.allCases {
+      model.setLanguage(language)
       view.layoutSubtreeIfNeeded()
       pane.displayIfNeeded()
+      RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+      view.layoutSubtreeIfNeeded()
+      precondition(view.bounds.size == Studio.size)
       let rep = view.bitmapImageRepForCachingDisplay(in: rect)!
       view.cacheDisplay(in: rect, to: rep)
       let data = rep.representation(using: .png, properties: [:])!
-      let url = URL(fileURLWithPath: dark ? "preview-dark.png" : "preview.png")
+      let url = URL(fileURLWithPath: language == .chinese ? "preview-zh.png" : "preview-en.png")
       try! data.write(to: url, options: .atomic)
     }
+    print("PASS native window size and both preview renders")
   }
 }

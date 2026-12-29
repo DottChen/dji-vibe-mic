@@ -7,16 +7,19 @@ import RemoteCore
 let mic3Log = Logger(subsystem: "io.github.dji-vibe-mic.mic3", category: "Mic3Button")
 
 extension Shortcut {
-  var keycaps: [String] {
+  func keycaps(in language: AppLanguage) -> [String] {
     if standalone != nil {
-      return [
-        [
-          54: String(localized: "右 ⌘"), 55: String(localized: "左 ⌘"), 56: String(localized: "左 ⇧"),
-          58: String(localized: "左 ⌥"), 59: String(localized: "左 ⌃"),
-          60: String(localized: "右 ⇧"), 61: String(localized: "右 ⌥"), 62: String(localized: "右 ⌃"),
-          63: "fn",
-        ][key] ?? "fn"
-      ]
+      if key == 63 { return ["fn"] }
+      let side =
+        [54, 60, 61, 62].contains(key) ? language.text("右", "Right") : language.text("左", "Left")
+      let symbol =
+        switch key {
+        case 54, 55: "⌘"
+        case 56, 60: "⇧"
+        case 58, 61: "⌥"
+        default: "⌃"
+        }
+      return [side + " " + symbol]
     }
     var caps: [String] = []
     if flags.contains(.maskControl) { caps.append("⌃") }
@@ -24,35 +27,39 @@ extension Shortcut {
     if flags.contains(.maskShift) { caps.append("⇧") }
     if flags.contains(.maskCommand) { caps.append("⌘") }
     let symbols: [UInt16: String] = [
-      36: "↩", 48: "⇥", 49: String(localized: "空格"), 51: "⌫", 53: "Esc", 64: "F17", 71: "Clear",
+      36: "↩", 48: "⇥", 49: language.text("空格", "Space"), 51: "⌫", 53: "Esc", 64: "F17",
+      71: language.text("清除", "Clear"),
       76: "⌤",
       79: "F18", 80: "F19",
       90: "F20",
       96: "F5", 97: "F6", 98: "F7", 99: "F3", 100: "F8", 101: "F9", 103: "F11", 105: "F13",
       106: "F16",
-      107: "F14", 109: "F10", 111: "F12", 113: "F15", 114: "Help", 115: "↖", 116: "⇞", 117: "⌦",
+      107: "F14", 109: "F10", 111: "F12", 113: "F15", 114: language.text("帮助", "Help"),
+      115: "↖", 116: "⇞", 117: "⌦",
       118: "F4", 119: "↘", 120: "F2", 121: "⇟", 122: "F1", 123: "←", 124: "→", 125: "↓", 126: "↑",
     ]
-    return caps + [symbols[key] ?? translatedKey()]
+    return caps + [symbols[key] ?? translatedKey(in: language)]
   }
 
   /// VoiceOver should pronounce a shortcut even when its punctuation
   /// setting skips the modifier glyphs or the Return arrow.
-  var spoken: String {
+  func spoken(in language: AppLanguage) -> String {
     let names: [Character: String] = [
-      "⌃": "Control", "⌥": "Option", "⇧": "Shift", "⌘": "Command", "↩": "Return", "⌤": "Enter",
-      "⇥": "Tab", "⌫": "Delete", "⌦": String(localized: "向前删除"), "↖": "Home", "↘": "End",
-      "⇞": String(localized: "上一页"), "⇟": String(localized: "下一页"),
-      "←": String(localized: "向左"), "→": String(localized: "向右"), "↓": String(localized: "向下"),
-      "↑": String(localized: "向上"),
+      "⌃": "Control", "⌥": "Option", "⇧": "Shift", "⌘": "Command",
+      "↩": language.text("回车", "Return"), "⌤": language.text("数字键盘回车", "Enter"),
+      "⇥": language.text("制表", "Tab"), "⌫": language.text("删除", "Delete"),
+      "⌦": language.text("向前删除", "Forward Delete"), "↖": "Home", "↘": "End",
+      "⇞": language.text("上一页", "Page Up"), "⇟": language.text("下一页", "Page Down"),
+      "←": language.text("向左", "Left Arrow"), "→": language.text("向右", "Right Arrow"),
+      "↓": language.text("向下", "Down Arrow"), "↑": language.text("向上", "Up Arrow"),
     ]
-    return keycaps.map { cap in
+    return keycaps(in: language).map { cap in
       cap.map { names[$0] ?? String($0) }.joined()
-    }.joined(separator: String(localized: "，", comment: "Separator between spoken shortcut keys"))
+    }.joined(separator: language.text("，", ", "))
   }
 
-  private func translatedKey() -> String {
-    let fallback = String(localized: "键 \(String(key))")
+  private func translatedKey(in language: AppLanguage) -> String {
+    let fallback = language.text("键 \(key)", "Key \(key)")
     guard let input = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
       let raw = TISGetInputSourceProperty(input, kTISPropertyUnicodeKeyLayoutData)
     else { return fallback }
@@ -66,7 +73,9 @@ extension Shortcut {
       layout, key, UInt16(kUCKeyActionDisplay), 0, UInt32(LMGetKbdType()),
       OptionBits(kUCKeyTranslateNoDeadKeysMask), &state, result.count, &length, &result)
     guard status == noErr, length > 0 else { return fallback }
-    return String(utf16CodeUnits: result, count: length).uppercased()
+    let label = String(utf16CodeUnits: result, count: length).uppercased()
+    guard label.rangeOfCharacter(from: .controlCharacters) == nil else { return fallback }
+    return label
   }
 }
 

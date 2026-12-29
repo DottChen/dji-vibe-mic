@@ -1,10 +1,10 @@
 https://github.com/user-attachments/assets/d5774ef9-370f-4920-b7e5-347b506a2fc0
 
 <p align="center">
-  <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/tag/mic3-v0.1.0"><img src="docs/images/hero.png" width="100%" alt="Vibe Mic 3. Use the DJI Mic 3 transmitter to send Fn, Return and Command Z on your Mac."></a>
+  <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/tag/mic3-v0.2.0"><img src="docs/images/hero.png" width="100%" alt="Vibe Mic 3. Use the DJI Mic 3 transmitter to send Fn, Return and Command Z on your Mac."></a>
 </p>
 
-<p align="center"><strong><a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/download/mic3-v0.1.0/Vibe-Mic-3-0.1.0-macOS-arm64-notarized.zip">Download for Mac</a></strong> <sub> Apple silicon, macOS 26+ | Notarized by Apple</sub></p>
+<p align="center"><strong><a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/download/mic3-v0.2.0/Vibe-Mic-3-0.2.0-macOS-arm64-notarized.zip">Download for Mac</a></strong> <sub> Apple silicon, macOS 26+ | Notarized by Apple</sub></p>
 
 <h3 align="center">Copy this prompt and send it to your coding agent</h3>
 
@@ -17,14 +17,14 @@ Install Vibe Mic 3 on my Mac from https://github.com/JosssphZhou/dji-vibe-mic. L
 <!-- badges:start -->
 <p align="center">
   <a href="https://github.com/JosssphZhou/dji-vibe-mic/stargazers"><img src="https://img.shields.io/github/stars/JosssphZhou/dji-vibe-mic" alt="GitHub stars"></a>
-  <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/tag/mic3-v0.1.0"><img src="https://img.shields.io/badge/Vibe_Mic_3-0.1.0-ef8118" alt="Vibe Mic 3 0.1.0"></a>
+  <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/tag/mic3-v0.2.0"><img src="https://img.shields.io/badge/Vibe_Mic_3-0.2.0-ef8118" alt="Vibe Mic 3 0.2.0"></a>
   <img src="https://img.shields.io/badge/macOS-26%2B-26282b" alt="macOS 26 and later">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-26282b" alt="MIT license"></a>
 </p>
 <!-- badges:end -->
 
 <p align="center">
-  English | <a href="README.zh-CN.md">简体中文</a> | <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/tag/mic3-v0.1.0">Release notes</a> | <a href="TESTING.md">Testing</a>
+  English | <a href="README.zh-CN.md">简体中文</a> | <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/tag/mic3-v0.2.0">Release notes</a> | <a href="TESTING.md">Testing</a>
 </p>
 
 <p align="center">
@@ -36,11 +36,10 @@ Install Vibe Mic 3 on my Mac from https://github.com/JosssphZhou/dji-vibe-mic. L
 Vibe Mic 3 maps the two buttons on a DJI Mic 3 transmitter to three Mac shortcuts. Tap the link button to start dictation, tap it again to stop, then tap power to press Return. Your dictation app needs to respond to a single Fn press for this example to work.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-dark.png">
-    <img src="docs/images/settings.png" width="510" alt="Offline preview of the Chinese settings window. Each gesture has a shortcut recorder and an independent switch.">
-  </picture>
+  <img src="docs/images/settings.png" width="752" alt="Vibe Mic 3 offline preview with a rotatable transmitter, a language switch and three editable shortcuts.">
 </p>
+
+Switch between **中文** and **English** at the top right. The menu bar changes with the window. Drag the transmitter to see its buttons and clip. Click a button on the model or a gesture name to preview the mapping without sending a keystroke.
 
 ## Why Vibe Mic 3
 
@@ -61,14 +60,14 @@ Vibe Mic 3 maps the two buttons on a DJI Mic 3 transmitter to three Mac shortcut
 
 ### Install Vibe Mic 3 on your Mac
 
-[Download Vibe Mic 3 v0.1.0](https://github.com/JosssphZhou/dji-vibe-mic/releases/download/mic3-v0.1.0/Vibe-Mic-3-0.1.0-macOS-arm64-notarized.zip) for Apple silicon running macOS 26 or later. Unzip the archive and drag **Vibe Mic 3.app** into Applications. The prerelease is signed with Developer ID and notarized by Apple. The settings window is currently in Simplified Chinese.
+[Download Vibe Mic 3 v0.2.0](https://github.com/JosssphZhou/dji-vibe-mic/releases/download/mic3-v0.2.0/Vibe-Mic-3-0.2.0-macOS-arm64-notarized.zip) for Apple silicon running macOS 26 or later. Unzip the archive and drag **Vibe Mic 3.app** into Applications. The prerelease is signed with Developer ID and notarized by Apple.
 
 1. Connect one DJI Mic 3 receiver (`2ca3:4015`) by USB and pair one transmitter. The app starts paused and stays paused while dji-vibe-mic or Mic3 Power is running.
 2. For Fn alone, turn off both power mappings. To use power gestures, enable both button controls on the receiver and disable loop recording, automatic recording at power-on and low-battery recording. Check free space. The app leaves these settings and vibration unchanged.
-3. Click **允许访问** to request Accessibility for shortcut output and Input Monitoring for the link button. Review each permission on your Mac, then click **重新检查**.
-4. Click **开始监听**. Wait for the connection indicators, then test in a blank document. Return can send a chat message. Use **暂停监听** before recording audio.
+3. Click **Allow access**. Accessibility lets the app check focus and send shortcuts. Input Monitoring lets it read the link button. Click the status under the app name to check permissions or retry.
+4. Click **Start listening**. Wait for **Connected and listening**, then test in a blank document. Return can send a chat message. Use **Pause** before recording audio.
 
-Click **恢复默认快捷键** to restore all three shortcuts and turn their switches on. Duplicate bindings are rejected, even for disabled rows. Disabling a power mapping leaves that gesture's native mic behavior in place.
+Click the reset arrow next to **Shortcuts** to restore all three shortcuts and turn their switches on. Duplicate bindings are rejected, even for disabled rows. Disabling a power mapping leaves that gesture's native mic behavior in place.
 
 ### Build and preview
 
@@ -83,7 +82,7 @@ cd dji-vibe-mic
 open ".build/Vibe Mic 3.app" --args --preview
 ```
 
-Preview mode keeps edits in memory, skips device access and sends no keystrokes. Quit preview and open the app normally to use it. The unified build has passed offline tests. [Hardware acceptance](TESTING.md) is still pending.
+Click **Play demo** to preview enabled gestures in sequence. Offline preview never connects to a device, sends keystrokes or saves edits. Normal launches remember your language and shortcuts. The interface has been tested on a Mac. [Physical Mic 3 testing](TESTING.md) of the unified build is still pending.
 
 ## Community
 

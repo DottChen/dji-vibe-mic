@@ -13,10 +13,19 @@ final class AppModel: ObservableObject {
   @Published private(set) var conflict = false
   @Published private(set) var trusted = false
   @Published private(set) var monitored = false
-  @Published private(set) var receiver = "未开始监听"
-  @Published private(set) var power = "未开始监听"
-  @Published private(set) var lastEvent = "点击快捷键即可修改"
+  @Published private(set) var language: AppLanguage
+  @Published private(set) var lastTrigger: TapAction?
+  @Published private(set) var triggerCount: UInt = 0
+  @Published private(set) var receiverState: DeviceStatus = .idle
+  @Published private(set) var powerState: DeviceStatus = .idle
+  @Published private var event: LastEvent = .none
+  var receiver: String { receiverState.text(in: language) }
+  var power: String { powerState.text(in: language) }
+  var lastEvent: String { event.text(in: language) }
+  var receiverConnected: Bool { receiverState == .connected }
+  var powerConnected: Bool { powerState == .connected }
   let preview: Bool
+  private let defaults: UserDefaults?
   private var sleeping = false
   private var shuttingDown = false
   private var inMenu = false
@@ -24,21 +33,30 @@ final class AppModel: ObservableObject {
   private var nextSend = 0
   private let loop = PowerLoop()
   private lazy var hid = Receiver(
-    status: { [weak self] in self?.receiver = $0 },
+    status: { [weak self] in self?.receiverState = $0 },
     tap: { [weak self] in self?.pair() })
   static let previousIDs: Set<String> = [
     "local.dji-vibe-mic", "local.dji-vibe-mic.power", "local.dji-vibe-mic.preview",
   ]
 
-  init(preview: Bool = false) {
+  init(preview: Bool = false, defaults: UserDefaults? = nil) {
     self.preview = preview
-    bindings = preview ? Bindings() : .load(from: .standard)
+    let storage = preview ? nil : (defaults ?? UserDefaults.standard)
+    self.defaults = storage
+    language = storage?.string(forKey: AppLanguage.defaultsKey)
+      .flatMap(AppLanguage.init(rawValue:)) ?? .preferred()
+    bindings = storage.map(Bindings.load(from:)) ?? Bindings()
     if preview {
-      receiver = "离线预览"
-      power = "不会向设备发送指令"
+      receiverState = .preview
+      powerState = .preview
     } else {
       refresh()
     }
+  }
+
+  func setLanguage(_ value: AppLanguage) {
+    language = value
+    defaults?.set(value.rawValue, forKey: AppLanguage.defaultsKey)
   }
 
   var needsHID: Bool { bindings.enabled(.dictate) }
@@ -103,7 +121,7 @@ final class AppModel: ObservableObject {
     guard !preview, !shuttingDown, !conflict, !recording else { return }
     if !running {
       guard anyPower || needsHID else {
-        lastEvent = "请先开启一项按键"
+        event = .needsAction
         return
       }
       guard permitted else {
@@ -113,7 +131,7 @@ final class AppModel: ObservableObject {
     }
     running.toggle()
     reconnect()
-    lastEvent = running ? "等待按键" : "监听已暂停"
+    event = running ? .listening : .paused
   }
 
   func setEnabled(_ enabled: Bool, for action: TapAction) {
@@ -123,7 +141,7 @@ final class AppModel: ObservableObject {
 
   func assign(_ shortcut: Shortcut, to action: TapAction) -> Bool {
     guard bindings.assign(shortcut, to: action) else {
-      lastEvent = "快捷键无效或已被占用"
+      event = .invalidShortcut
       return false
     }
     save()
@@ -133,18 +151,18 @@ final class AppModel: ObservableObject {
   func reset() {
     bindings = Bindings()
     save()
-    lastEvent = "已恢复默认快捷键"
+    event = .reset
   }
 
   private func save() {
-    guard !preview else {
-      lastEvent = "仅在本次预览中生效"
+    guard let defaults else {
+      event = .previewOnly
       return
     }
-    bindings.save(to: .standard)
+    bindings.save(to: defaults)
     if !permitted || (!anyPower && !needsHID) { running = false }
     reconnect()
-    lastEvent = "已保存按键设置"
+    event = .saved
   }
 
   func setRecording(_ value: Bool) {
@@ -176,30 +194,30 @@ final class AppModel: ObservableObject {
     loop.stop()
     hid.stop()
     guard active else {
-      let reason = conflict ? "其他版本正在运行" : recording ? "正在录制快捷键" : "已暂停"
-      receiver = reason
-      power = reason
+      let reason: DeviceStatus = conflict ? .conflict : recording ? .recordingShortcut : .paused
+      receiverState = reason
+      powerState = reason
       return
     }
-    receiver = needsHID ? "正在查找接收器" : "配对键已关闭"
-    power = anyPower ? "正在识别发射器" : "电源键已关闭"
+    receiverState = needsHID ? .waitingForReceiver : .disabled
+    powerState = anyPower ? .waitingForTransmitter : .disabled
     if needsHID { hid.start() }
     if anyPower { loop.start(self) }
   }
 
   func updatePower(_ status: Int32) {
     switch Int(status) {
-    case Ready: power = "发射器已连接"
-    case Busy: power = "已有内录，停录后自动重试"
-    case Unsafe: power = "请关闭循环、开机及低电量自动内录，并开启按键内录和降噪"
-    case NoSpace: power = "内录空间不足"
-    case WrongDevice: power = "请只连接一台接收器和一个发射器"
+    case Ready: powerState = .connected
+    case Busy: powerState = .recording
+    case Unsafe: powerState = .unsafeSettings
+    case NoSpace: powerState = .full
+    case WrongDevice: powerState = .wrongDevice
     case HardwareError:
       running = false
       reconnect()
-      power = "恢复失败，请检查内录和降噪"
-      lastEvent = "请核对发射器后再启动"
-    default: power = "等待接收器和发射器"
+      powerState = .restoreFailed
+      event = .checkTransmitter
+    default: powerState = .waitingForTransmitter
     }
   }
 
@@ -212,11 +230,17 @@ final class AppModel: ObservableObject {
   private func post(_ action: TapAction, to focus: Focus?) {
     let key = bindings[action]
     guard active, !inMenu, uptimeMS() >= nextSend, focus?.send(key) == true else {
-      lastEvent = "焦点或输入状态变化，已跳过"
+      event = .inputChanged
       return
     }
     if key == Shortcut(63) { nextSend = uptimeMS() + 25 }
-    lastEvent = "已发送 " + key.keycaps.joined()
+    didSend(action, key: key)
+  }
+
+  func didSend(_ action: TapAction, key: Shortcut) {
+    event = .sent(key)
+    lastTrigger = action
+    triggerCount &+= 1
   }
 
   private func pair() {
@@ -233,7 +257,7 @@ final class AppModel: ObservableObject {
     guard
       PowerDecision.mayPost(result: result, elapsed: uptimeMS() - stamp, active: active && !inMenu)
     else {
-      lastEvent = "状态未确认或按键过近，已跳过"
+      event = .skipped
       return
     }
     post(action, to: pending?.0 == action ? pending?.1 : nil)

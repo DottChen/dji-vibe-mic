@@ -1,10 +1,10 @@
 https://github.com/user-attachments/assets/80b062d1-df3a-475c-8b35-4b22b99f5ec0
 
 <p align="center">
-  <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/tag/mic3-v0.1.0"><img src="docs/images/hero.png" width="100%" alt="Vibe Mic 3，用 DJI Mic 3 发射器在 Mac 上按 Fn、回车和 ⌘Z"></a>
+  <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/tag/mic3-v0.2.0"><img src="docs/images/hero.png" width="100%" alt="Vibe Mic 3，用 DJI Mic 3 发射器在 Mac 上按 Fn、回车和 ⌘Z"></a>
 </p>
 
-<p align="center"><strong><a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/download/mic3-v0.1.0/Vibe-Mic-3-0.1.0-macOS-arm64-notarized.zip">下载 Mac 版</a></strong> <sub> Apple 芯片，macOS 26 及以上 | 已通过 Apple 公证</sub></p>
+<p align="center"><strong><a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/download/mic3-v0.2.0/Vibe-Mic-3-0.2.0-macOS-arm64-notarized.zip">下载 Mac 版</a></strong> <sub> Apple 芯片，macOS 26 及以上 | 已通过 Apple 公证</sub></p>
 
 <h3 align="center">复制下面这句话，发给你的编程助手</h3>
 
@@ -17,14 +17,14 @@ https://github.com/user-attachments/assets/80b062d1-df3a-475c-8b35-4b22b99f5ec0
 <!-- badges:start -->
 <p align="center">
   <a href="https://github.com/JosssphZhou/dji-vibe-mic/stargazers"><img src="https://img.shields.io/github/stars/JosssphZhou/dji-vibe-mic" alt="GitHub 星标"></a>
-  <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/tag/mic3-v0.1.0"><img src="https://img.shields.io/badge/Vibe_Mic_3-0.1.0-ef8118" alt="Vibe Mic 3 0.1.0"></a>
+  <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/tag/mic3-v0.2.0"><img src="https://img.shields.io/badge/Vibe_Mic_3-0.2.0-ef8118" alt="Vibe Mic 3 0.2.0"></a>
   <img src="https://img.shields.io/badge/macOS-26%2B-26282b" alt="macOS 26 及以上">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-26282b" alt="MIT 许可"></a>
 </p>
 <!-- badges:end -->
 
 <p align="center">
-  <a href="README.md">English</a> | 简体中文 | <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/tag/mic3-v0.1.0">版本说明</a> | <a href="TESTING.md">测试方法</a>
+  <a href="README.md">English</a> | 简体中文 | <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/tag/mic3-v0.2.0">版本说明</a> | <a href="TESTING.md">测试方法</a>
 </p>
 
 <p align="center">
@@ -36,11 +36,10 @@ https://github.com/user-attachments/assets/80b062d1-df3a-475c-8b35-4b22b99f5ec0
 Vibe Mic 3 是一个 macOS 菜单栏应用，让你用发射器上的两个按钮操作三个快捷键。如果你的听写工具支持单按 Fn，就能点一下配对键开始说话，再点一下停止，等文字出现后按电源键发送。
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-dark.png">
-    <img src="docs/images/settings.png" width="510" alt="离线预览，每种手势都有独立的快捷键录制按钮和开关">
-  </picture>
+  <img src="docs/images/settings-zh.png" width="752" alt="Vibe Mic 3 中文离线预览，左侧是可旋转的发射器，右侧可切换语言和自定义快捷键">
 </p>
+
+右上角可随时切换「中文」和「English」，菜单栏同步更新。拖动发射器查看侧面和背夹，点模型上的按键或右侧动作名称可预览对应手势。预览动作只会点亮模型和快捷键。
 
 ## 为什么用 Vibe Mic 3
 
@@ -61,14 +60,14 @@ Vibe Mic 3 是一个 macOS 菜单栏应用，让你用发射器上的两个按�
 
 ### 在 Mac 上安装
 
-[下载 Vibe Mic 3 v0.1.0](https://github.com/JosssphZhou/dji-vibe-mic/releases/download/mic3-v0.1.0/Vibe-Mic-3-0.1.0-macOS-arm64-notarized.zip)，解压后将应用拖入「应用程序」。这个预发布版适用于 Apple 芯片和 macOS 26 及以上版本，已使用 Developer ID 签名并通过 Apple 公证。
+[下载 Vibe Mic 3 v0.2.0](https://github.com/JosssphZhou/dji-vibe-mic/releases/download/mic3-v0.2.0/Vibe-Mic-3-0.2.0-macOS-arm64-notarized.zip)，解压后将应用拖入「应用程序」。这个预发布版适用于 Apple 芯片和 macOS 26 及以上版本，已使用 Developer ID 签名并通过 Apple 公证。
 
 1. 用 USB 数据线连接一台 DJI Mic 3 接收器（`2ca3:4015`），配对一个发射器。应用每次打开都保持暂停。若旧版 dji-vibe-mic 或 Mic3 Power 仍在运行，新版会等待你自行退出旧版。
 2. 只使用 Fn 时，关闭两个电源键映射即可。要用电源键，请在接收器的发射器设置里开启「按键内录生效」和「按键降噪生效」，关闭循环内录、开机自动内录和低电量自动内录，确认剩余空间充足。应用保留这些选项和振动设置。
-3. 点击「允许访问」。辅助功能用于核对焦点并发送快捷键，输入监控用于读取配对键。按系统提示逐项确认，随后点「重新检查」。
+3. 点击「允许访问」。辅助功能用于核对焦点并发送快捷键，输入监控用于读取配对键。按系统提示确认，点左侧状态可查看权限或重新检查。
 4. 点击「开始监听」，等设备显示已连接后先在空白文稿里测试。回车可能直接发送聊天消息。需要内录时，从菜单栏选择「暂停监听」。
 
-「恢复默认快捷键」会还原三个动作并全部开启。字母和数字需要搭配修饰键。三行不能重复，即使其中一行暂时停用。停用某个电源键映射后，对应的硬件操作会保留。
+点击「快捷键」旁的复位箭头可还原三个动作并全部开启。字母和数字需要搭配修饰键。三行不能重复，即使其中一行暂时停用。停用某个电源键映射后，对应的硬件操作会保留。
 
 ### 本地编译和离线预览
 
@@ -83,7 +82,7 @@ cd dji-vibe-mic
 open ".build/Vibe Mic 3.app" --args --preview
 ```
 
-预览时的修改只在本次生效，不连接硬件，也不向系统发送按键。退出预览后正常打开应用即可使用。合并版已通过离线测试，尚未完成[实机验收](TESTING.md)。
+在离线预览中，点击「按键演示」可依次查看已启用的动作。预览不会访问设备、发送按键或保存更改。正常启动会记住手动选择的语言和快捷键。界面已在 Mac 上验证，合并版的 [Mic 3 实机验收](TESTING.md)仍待完成。
 
 ## 反馈与致谢
 
