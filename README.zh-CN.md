@@ -1,3 +1,5 @@
+https://github.com/user-attachments/assets/80b062d1-df3a-475c-8b35-4b22b99f5ec0
+
 <p align="center">
   <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/tag/mic3-v0.1.0"><img src="docs/images/hero.png" width="100%" alt="Vibe Mic 3，用 DJI Mic 3 发射器在 Mac 上按 Fn、回车和 ⌘Z"></a>
 </p>

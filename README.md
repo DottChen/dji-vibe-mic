@@ -1,3 +1,5 @@
+https://github.com/user-attachments/assets/d5774ef9-370f-4920-b7e5-347b506a2fc0
+
 <p align="center">
   <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases/tag/mic3-v0.1.0"><img src="docs/images/hero.png" width="100%" alt="Vibe Mic 3. Use the DJI Mic 3 transmitter to send Fn, Return and Command Z on your Mac."></a>
 </p>
