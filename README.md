@@ -1,157 +1,90 @@
-# dji-vibe-mic
+<p align="center">
+  <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases"><img src="docs/images/hero.png" width="100%" alt="Vibe Mic 3. Use the DJI Mic 3 transmitter to send Fn, Return and Command Z on your Mac."></a>
+</p>
 
-<img align="right" width="10%" src="Docs/Icon.png" alt="Black transmitter with a brushed silver DJI plate and a blue status light">
+<h3 align="center">Copy this prompt and send it to your coding agent</h3>
 
-**English** · [简体中文](README.zh-Hans.md) · [日本語](README.ja.md) · [한국어](README.ko.md)
+```text
+Install Vibe Mic 3 on my Mac from https://github.com/JosssphZhou/dji-vibe-mic. Leave listening paused and keep my existing microphone settings.
+```
 
-**One button. Three actions. Any app.**
+<p align="center"><sub>Use a DJI Mic 3 receiver connected by USB. Try the settings in offline preview without a microphone.</sub></p>
 
-Use the pairing button on a first-generation DJI Mic Mini to dictate in short passages, undo an edit and send from Codex or another text field. The mic captures your voice, your desktop dictation client transcribes it, and the active app handles editing. This menu bar utility connects them.
+<!-- badges:start -->
+<p align="center">
+  <a href="https://github.com/JosssphZhou/dji-vibe-mic/stargazers"><img src="https://img.shields.io/github/stars/JosssphZhou/dji-vibe-mic" alt="GitHub stars"></a>
+  <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases"><img src="https://img.shields.io/badge/Vibe_Mic_3-0.1.0-ef8118" alt="Vibe Mic 3 0.1.0"></a>
+  <img src="https://img.shields.io/badge/macOS-26%2B-26282b" alt="macOS 26 and later">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-26282b" alt="MIT license"></a>
+</p>
+<!-- badges:end -->
 
-**Independent open-source project.** No affiliation with or endorsement by DJI, OpenAI or Apple.
+<p align="center">
+  English | <a href="README.zh-CN.md">简体中文</a> | <a href="https://github.com/JosssphZhou/dji-vibe-mic/releases">Releases</a> | <a href="TESTING.md">Testing</a>
+</p>
 
-https://github.com/user-attachments/assets/f7ed695b-992d-429c-9259-68c78e8ff6af
+<p align="center">
+  <strong>Forked from <a href="https://github.com/Misakago/dji-vibe-mic">Misakago/dji-vibe-mic</a>.</strong> This fork focuses on DJI Mic 3 and USB control on macOS.
+</p>
 
-[Install](#install) · [Pair](#setup) · [Set up Codex](#codex) · [Update or uninstall](#update)
+## What Vibe Mic 3 is
 
-| Button | Shortcut | Action |
+Vibe Mic 3 maps the two buttons on a DJI Mic 3 transmitter to three Mac shortcuts. Tap the link button to start dictation, tap it again to stop, then tap power to press Return. Your dictation app needs to respond to a single Fn press for this example to work.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/settings-dark.png">
+    <img src="docs/images/settings.png" width="510" alt="Offline preview of the Chinese settings window. Each gesture has a shortcut recorder and an independent switch.">
+  </picture>
+</p>
+
+## Why Vibe Mic 3
+
+| Transmitter gesture | Default shortcut | What happens on the mic |
 | --- | --- | --- |
-| Single press | ⌃⌥D | Start dictation. Press again to stop. |
-| Double press | Return ↩ | Send, insert a line break or confirm, depending on the active app. |
-| Triple press | ⌘Z | Undo the editor’s last operation. |
+| Tap link | Fn | Fires on release, without waiting for a double tap. |
+| Tap power | Return | Starts a recording. The app requests a stop and waits for confirmation. |
+| Double-tap power | ⌘Z | Toggles noise cancellation. The app restores the previous state and checks it. |
 
-**The first-generation transmitter and USB receiver still need hardware testing.** Try the timing in Practice, then in a blank local document. If the entire third press goes unreported, the app may interpret the first two as a double press.
+- **Choose your own shortcuts.** Click a shortcut, press a new key combination, or press Esc to cancel. Each mapping has a switch. Changes apply across apps and are saved locally.
+- **Connect over USB.** The app finds one supported receiver and monitors one transmitter in any of its four slots. No serial number, audio driver or cloud account is required.
+- **Keep the link button responsive.** Only single taps are mapped on this button. Double-tapping it can switch the transmitter's wireless mode.
 
-[Mac test results](Docs/Verification.md) · [Hardware checklist](Docs/Hardware.md)
+> [!IMPORTANT]
+> Pause listening before making a recording you want to keep. Power gestures are inferred from recording and noise cancellation changes. Receiver screen controls can also trigger shortcuts. A tap may leave a short audio file. The app never deletes recordings. If the receiver disconnects, check the recording light and noise cancellation on the transmitter.
 
-<a id="install"></a>
-## Install with Homebrew
+## How to use
 
-Use an Apple silicon Mac running macOS 26 or later and [Homebrew](https://brew.sh/) in its standard location.
+### Install Vibe Mic 3 on your Mac
 
-```sh
-brew install --cask misakago/tap/dji-vibe-mic
-```
+Check [Releases](https://github.com/JosssphZhou/dji-vibe-mic/releases) for an Apple silicon build or build from source below. The app requires macOS 26 or later. The settings window is currently in Simplified Chinese.
 
-**New Mac?** Apple’s [Command Line Tools](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools/) are enough. Full Xcode is optional. If the tools are missing, run `xcode-select --install`, finish the Apple installer, then run the Homebrew command. If your tools are too old, update them in **System Settings → General → Software Update**. The build needs Swift 6.2+ and the macOS 26 SDK or later.
+1. Connect one DJI Mic 3 receiver (`2ca3:4015`) by USB and pair one transmitter. The app starts paused and stays paused while dji-vibe-mic or Mic3 Power is running.
+2. For Fn alone, turn off both power mappings. To use power gestures, enable both button controls on the receiver and disable loop recording, automatic recording at power-on and low-battery recording. Check free space. The app leaves these settings and vibration unchanged.
+3. Click **允许访问** to request Accessibility for shortcut output and Input Monitoring for the link button. Review each permission on your Mac, then click **重新检查**.
+4. Click **开始监听**. Wait for the connection indicators, then test in a blank document. Return can send a chat message. Use **暂停监听** before recording audio.
 
-The [tap](https://github.com/Misakago/homebrew-tap) verifies the SHA256 digest of the tagged source, then builds and signs both components locally as your user.
+Click **恢复默认快捷键** to restore all three shortcuts and turn their switches on. Duplicate bindings are rejected, even for disabled rows. Disabling a power mapping leaves that gesture's native mic behavior in place.
 
-- `/Applications/dji-vibe-mic.app`
-- `/Library/Audio/Plug-Ins/HAL/DictationInput.driver` — the dedicated input named **听写麦克风**.
+### Build and preview
 
-The first Homebrew install opens **Device** automatically. You can reopen dji-vibe-mic from Finder or Spotlight.
-
-macOS asks for administrator approval to write the audio plug-in. The builds are ad hoc signed and **have not been notarized by Apple**. Leave Gatekeeper enabled and run Homebrew as your regular user. The installer never restarts the audio service. If the input shows Not loaded, restart your Mac when convenient.
-
-To migrate a previous local build, stop dictation and use the same install command. The installer checks existing copies, including the one in `~/Applications`, and preserves preferences. If you made other copies, keep just the one in Applications. macOS may ask you to renew permissions after signing.
-
-<a id="setup"></a>
-## First use
-
-The interface follows your macOS language preference and supports English, Simplified Chinese, Japanese and Korean. In every language, the virtual input appears in audio device lists as **听写麦克风**.
-
-1. If **Device** shows **Start Listening**, click it. Take out one transmitter and leave the receiver in its case. Hold the pairing button for about two seconds, connect DJI Mic Mini in macOS Bluetooth settings, then allow Bluetooth access.
-2. In **Practice**, release the button fully between presses. Start about 0.3 seconds apart. You can also click the 3D mic without hardware. Watch the side button and action cards. Practice sends no shortcuts.
-3. Leave **Practice**. Once a transmitter or receiver connects, **Accessibility** appears under **Device**. Grant access when you want the physical button to send shortcuts. Close the menu and check that **Dictation Mic** shows **Ready**. If the input is missing, see [Repair the dictation input](#repair).
-
-<a id="codex"></a>
-### Set up Codex
-
-Click **Device → Set Up Codex ↗**. The [ChatGPT desktop app that includes Codex](https://help.openai.com/en/articles/20001276-moving-to-the-new-chatgpt-desktop-app) opens its main Settings page. A small, movable guide shows where to go. Choose **Voice** in the sidebar, then follow the two steps below. **View Screenshots** opens the original Chinese examples offline.
-
-<p align="center">
-  <picture><source media="(prefers-color-scheme: dark)" srcset="Docs/Screenshots/en/Guide-dark.png"><img src="Docs/Screenshots/en/Guide.png" width="380" alt="Setup guide showing the virtual microphone and the single-tap shortcut"></picture>
-</p>
-
-1. Under **General → Microphone**, select **听写麦克风 (Virtual)**. This sets the mic for both dictation and voice chat in ChatGPT. Leave the macOS audio defaults unchanged.
-2. Under **Dictation → Global dictation**, set the indented **Single-tap shortcut** to **⌃⌥D** (Control + Option + D). Press once to start and again to stop. Leave **Dictation in ChatGPT** and the hold-to-talk shortcut unchanged.
-
-In dji-vibe-mic, check that **Shortcuts → Single · Dictate** also shows **⌃⌥D**. If you change it, update both settings. Press Esc to cancel shortcut recording. Register the shortcut in just one dictation client.
-
-<details>
-<summary>See both settings in the Chinese interface</summary>
-
-<img src="Docs/Screenshots/Codex/Microphone.png" width="680" alt="Voice settings with 听写麦克风 (Virtual) selected as the microphone">
-
-<img src="Docs/Screenshots/Codex/SingleTap.png" width="680" alt="The Single-tap shortcut under Global dictation is set to Control + Option + D">
-
-</details>
-
-### Test dictation
-
-In a blank TextEdit document, press **⌃⌥D**, say a few words and press **⌃⌥D** again. Once the text appears, click the Codex prompt and try the same sequence with the pairing button.
-
-Press once, speak, then press once more. Wait for the text before adding another passage. Triple-press to undo. Double-press only when you’re ready to send. The editor decides how much to undo. dji-vibe-mic cannot read the text or detect when dictation finishes.
-
-<p align="center">
-  <picture><source media="(prefers-color-scheme: dark)" srcset="Docs/Screenshots/en/Menu-dark.png"><img src="Docs/Screenshots/en/Menu.png" width="236" alt="Menu bar shortcuts and controls"></picture>
-</p>
-
-<table><tr>
-<td width="33%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="Docs/Screenshots/en/Device-dark.png"><img src="Docs/Screenshots/en/Device.png" width="320" alt="Device, permissions, dictation input and updates"></picture></td>
-<td width="33%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="Docs/Screenshots/en/Shortcuts-dark.png"><img src="Docs/Screenshots/en/Shortcuts.png" width="320" alt="Shortcut mappings and timing"></picture></td>
-<td width="33%" valign="top"><picture><source media="(prefers-color-scheme: dark)" srcset="Docs/Screenshots/en/Practice-dark.png"><img src="Docs/Screenshots/en/Practice.png" width="320" alt="Three taps on the 3D transmitter highlight Undo"></picture></td>
-</tr></table>
-
-These native screenshots follow your GitHub theme. They show the paused menu, the Device tab before a mic connects and a practice gesture. The connection state, hardware animation and Codex conversation in the film are illustrative.
-
-## Audio and privacy
-
-- Bluetooth takes priority. While listening is enabled, the app watches the pairing button. It decodes or forwards audio only while a client reads the virtual input. Processing stops when the last client lets go. The input stays silent while paused.
-- On Bluetooth loss, the app can fall back to an authorized, matching DJI USB receiver and switch back on reconnection. Otherwise it supplies silence. The transmitter and receiver must already be paired. The app cannot change their pairing.
-- Bluetooth access is for the direct connection. Practice and Codex setup work without Accessibility. The guide never reads or clicks ChatGPT controls. Physical button shortcuts use Accessibility to check focus and send keystrokes. Only USB button events need Input Monitoring. Only USB audio forwarding needs this app’s Microphone permission. The dictation client has its own permissions.
-- The app never selects a new default input, output or sound effects device, or falls back to the built-in mic. Any authorized audio client can read the virtual device. Its activity flag is shared across clients and cannot identify dictation.
-- The app does not save or upload audio, read text fields or the clipboard, or record system keystrokes. Your chosen client handles transcription. Network access is limited to checking for and installing updates. Right-click **Software Update** to copy a local diagnostic summary. Nothing is sent automatically.
-
-Detected packet loss, a focus change, other keyboard or pointer activity, or a device switch cancels a pending gesture. Use one transmitter per receiver because USB HID reports may not distinguish them. See the [protocol notes](Docs/Protocol.md) and [interface review](Docs/Interface.md).
-
-<a id="update"></a>
-## Update or uninstall
-
-In **Device → Software Update**, click the version to see release notes. The app automatically checks for stable releases at most once a day and backs off on failures. Check manually at any time. Click **Update** to install through Homebrew once idle. The app reopens with your settings. A healthy, unchanged driver stays in place. If it must change, the app tells you first. For a local build, [migrate to Homebrew](#install).
-
-You can also update from Terminal.
+Use Xcode command line tools with Swift 6.2 or later and C++17. The scripts verify and build the bundled libusb source offline. Local builds use an ad hoc signature.
 
 ```sh
-brew upgrade --cask dji-vibe-mic
+git clone https://github.com/JosssphZhou/dji-vibe-mic.git
+cd dji-vibe-mic
+./test.sh
+./build.sh
+".build/Vibe Mic 3.app/Contents/MacOS/VibeMic3" --self-test
+open ".build/Vibe Mic 3.app" --args --preview
 ```
 
-Stop dictation and choose a different input in the dictation client. Uninstalling removes the app, login item and virtual input, keeping preferences.
+Preview mode keeps edits in memory, skips device access and sends no keystrokes. Quit preview and open the app normally to use it. The unified build has passed offline tests. [Hardware acceptance](TESTING.md) is still pending.
 
-```sh
-brew uninstall --cask dji-vibe-mic
-```
+## Community
 
-Use `brew uninstall --cask --zap dji-vibe-mic` to remove preferences too. macOS may continue listing the old device until the next restart.
+Please include your macOS version, firmware version and the gesture you tested when reporting a problem in [Issues](https://github.com/JosssphZhou/dji-vibe-mic/issues). Omit device serials, recordings and private messages.
 
-<a id="repair"></a>
-## Repair the dictation input
+We forked [dji-vibe-mic v0.3.3](https://github.com/Misakago/dji-vibe-mic/tree/6e6e709974ea10b351b5349d309ed8d8cd697956) and adapted its USB input, keyboard safeguards and shortcut recorder. This fork adds Mic 3 power gestures using the telemetry parsers from [SanMurakami/mic3-bridge](https://github.com/SanMurakami/mic3-bridge). It does not install the upstream virtual microphone. Thanks to both projects.
 
-| Status in Device | What to do |
-| --- | --- |
-| Ready | Check that the client has selected 听写麦克风. |
-| Silent | Check the pause state, transmitter connection and USB permissions. |
-| Not loaded or Reload pending | The plug-in is installed. Restart your Mac when convenient. No reinstall is needed. |
-| Missing, Damaged or Version mismatch | Stop dictation, run `brew reinstall --cask misakago/tap/dji-vibe-mic` and click Check Again. |
-| Unavailable | Click Check Again. If still unavailable, see [troubleshooting](Docs/Hardware.md). |
-
-## Build from source
-
-Run `./Scripts/build.sh` from the repository root. This builds both components without installing anything system-wide. To install the resulting build, run the following command.
-
-```sh
-./build/Delivery.noindex/Deploy install /Applications "$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)"
-```
-
-Remove a source build with `./build/Delivery.noindex/Deploy remove-source /Applications`. Manage Homebrew installations through Homebrew. Building requires neither Blender nor a separate codec download. See [testing and distribution](Docs/Distribution.md).
-
-Run `./Scripts/verify.sh --full` in a Git checkout on your Mac to test the app, driver and installer locally.
-
-## License and credits
-
-Original code is [MIT licensed](LICENSE). The app bundles [Google liblc3](Vendor/liblc3/UPSTREAM.txt) with its [Apache 2.0 license](Vendor/liblc3/LICENSE). The DJI plate on the icon and 3D model identifies the supported hardware. The MIT license does not cover third-party trademarks. All marks belong to their respective owners.
-
-- Protocol and receiver references include [MicFlow](https://github.com/Lucas-learner/MicFlow) · [dji-mic-mini](https://github.com/josh-vincent/dji-mic-mini) · [mickey](https://github.com/shaanguan/mickey).
-- The thumb in the film was posed and rendered from [WebXR Input Profiles](https://github.com/immersive-web/webxr-input-profiles/tree/f4992299601614adbfefd398dc8e281556bb7444/packages/assets/profiles/generic-hand) ([MIT © 2019 Amazon](https://github.com/immersive-web/webxr-input-profiles/blob/f4992299601614adbfefd398dc8e281556bb7444/packages/assets/LICENSE.md)). The recreated window is based on [codex-web](https://github.com/0xcaff/codex-web).
-- The closing star field adapts Vercel’s [Spiral Galaxy](https://vgpu.sh/examples/spiral-galaxy) ([MIT © 2025 Vercel](https://github.com/vercel-labs/vgpu/blob/main/LICENSE)), inspired by [GPT‑6 Astra](https://openai.com/index/gpt-6-astra/). The stars settle on the contours of the 3D transmitter.
+<p align="center"><sub>Independent community project. No affiliation with DJI. <a href="LICENSE">MIT license</a> | <a href="NOTICE.md">Upstream credits and third-party licenses</a></sub></p>
