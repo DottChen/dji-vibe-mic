@@ -16,7 +16,7 @@ final class Receiver {
     private var source: IOHIDDevice?
     private var port: UInt32?
     private var pulse = Pulse()
-    private var origin: (pid: pid_t, time: Int)?
+    private var lastTriggerAt = 0
     private var lastStatus: DeviceStatus?
     private var activeButtons: Set<UInt32> = []
 
@@ -128,7 +128,6 @@ final class Receiver {
                 let owner = Unmanaged<Receiver>.fromOpaque(context).takeUnretainedValue()
                 guard owner.source == device else { return }
                 owner.source = nil
-                owner.origin = nil
                 owner.clearPress()
                 owner.report(.waitingForReceiver)
             }
@@ -154,14 +153,12 @@ final class Receiver {
 
     private func failed() {
         source = nil
-        origin = nil
         clearPress()
         report(.retrying)
     }
 
     private func close() {
         source = nil
-        origin = nil
         port = nil
         clearPress()
         guard let manager else { return }
@@ -196,26 +193,19 @@ final class Receiver {
             if wasPressed != nowPressed { press(nowPressed) }
         }
         let timestamp = IOHIDValueGetTimeStamp(value)
-        let time = timestamp == 0 ? Self.now : Int(Double(timestamp) * Self.clockScale)
+        let now = Self.now
+        let time = timestamp == 0 ? now : Int(Double(timestamp) * Self.clockScale)
         guard let edge = pulse.receive(
             page: page, usage: usage,
-            pressed: pressed, at: time, now: Self.now
+            pressed: pressed, at: time, now: now
         ) else { return }
-        let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
         switch edge {
         case .down:
-            origin = pid.map { ($0, time) }
-        case .tap:
-            defer { origin = nil }
-            guard let origin, origin.pid == pid, Self.inventory() == .single(port) else { return }
-            let elapsed = Double(Self.now - origin.time + 1) / 1000
-            let events: [CGEventType] = [
-                .leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .keyUp, .flagsChanged, .scrollWheel,
-            ]
-            guard events.allSatisfy({
-                CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) > elapsed
-            }) else { return }
+            guard now - lastTriggerAt >= 320 else { return }
+            lastTriggerAt = now
             tap()
+        case .tap:
+            break
         }
     }
 }

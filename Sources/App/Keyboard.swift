@@ -327,21 +327,24 @@ struct Focus {
     let split = sequence.count / 2
     let press = sequence[..<split]
     let release = sequence[split...]
-    let holdMS = shortcut.isModifierChord ? 45 : 24
+    let holdMS = shortcut.isModifierChord ? 16 : 24
     press.forEach(emit)
     later(holdMS) { release.forEach(emit) }
   }
 
-  func send(_ shortcut: Shortcut) -> Bool {
+  func send(_ shortcut: Shortcut, recheck: Bool = true) -> Bool {
     let started = uptimeMS()
-    guard !globalFn || shortcut == Shortcut(63) || shortcut.isModifierChord,
-      let end = Self.current(
-        forFn: globalFn && shortcut == Shortcut(63),
-        forModifierChord: globalFn && shortcut.isModifierChord,
-        forReturn: shortcut == Shortcut(36)), pid == end.pid,
-      window == end.window, element == end.element,
-      inputStamp == end.inputStamp
-    else { return false }
+    guard !globalFn || shortcut == Shortcut(63) || shortcut.isModifierChord else { return false }
+    if recheck {
+      guard
+        let end = Self.current(
+          forFn: globalFn && shortcut == Shortcut(63),
+          forModifierChord: globalFn && shortcut.isModifierChord,
+          forReturn: shortcut == Shortcut(36)), pid == end.pid,
+        window == end.window, element == end.element,
+        inputStamp == end.inputStamp
+      else { return false }
+    }
     let isolate =
       globalFn && (shortcut == Shortcut(63) || shortcut.isModifierChord)
       && !CGEventSource.flagsState(.combinedSessionState).intersection(Shortcut.mask).isEmpty

@@ -110,7 +110,7 @@ extension MenuApp {
     var chordScheduled: (() -> Void)?
     Focus.post(ctrlOptEvents, for: ctrlOpt, emit: { chordEmitted.append($0.type) }) {
       delay, release in
-      precondition(delay == 45)
+      precondition(delay == 16)
       chordScheduled = release
     }
     precondition(chordEmitted == [.flagsChanged, .flagsChanged])

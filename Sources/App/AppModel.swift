@@ -244,16 +244,16 @@ final class AppModel: ObservableObject {
       forReturn: key == Shortcut(36))
   }
 
-  private func post(_ action: TapAction, to focus: Focus?) {
+  private func post(_ action: TapAction, to focus: Focus?, recheck: Bool = true) {
     let key = bindings[action]
-    guard active, !inMenu, uptimeMS() >= nextSend, focus?.send(key) == true else {
+    guard active, !inMenu, uptimeMS() >= nextSend, focus?.send(key, recheck: recheck) == true else {
       event = .inputChanged
       return
     }
     if key == Shortcut(63) {
       nextSend = uptimeMS() + 25
     } else if key.isModifierChord {
-      nextSend = uptimeMS() + 50
+      nextSend = uptimeMS() + 20
     }
     didSend(action, key: key)
   }
@@ -266,7 +266,7 @@ final class AppModel: ObservableObject {
 
   private func pair() {
     pending = nil
-    post(.dictate, to: target(.dictate, at: uptimeMS()))
+    post(.dictate, to: target(.dictate, at: uptimeMS()), recheck: false)
   }
 
   func capture(_ action: TapAction, at stamp: Int) {
