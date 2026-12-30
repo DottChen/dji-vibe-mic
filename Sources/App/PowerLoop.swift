@@ -31,12 +31,24 @@ final class PowerLoop {
       }
     }
 
+    var shown: Telemetry?
+    func publish() {
+      let latest = Telemetry.read()
+      guard latest != shown else { return }
+      shown = latest
+      DispatchQueue.main.sync { if generation == ticket { model?.updateTelemetry(latest) } }
+    }
+
     while valid() {
       var state = connectMic()
       report(state)
+      publish()
       while state == Ready && valid() {
         let event = nextPower()
-        if event == Waiting { continue }
+        if event == Waiting {
+          publish()
+          continue
+        }
         guard let action = PowerDecision.action(event) else {
           state = event
           break

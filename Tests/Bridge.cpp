@@ -47,7 +47,9 @@ static Bytes status() {
     tx[1]=fake.noise;
     tx[3]=fake.recording?0x10:0;
     tx[5]=fake.loop?0x28:0x20;
+    tx[1]|=3<<2; tx[8]=84; // battery code 3, half of the storage left
     tx[10]=42;
+    receiver[1]=(2<<5)|0x10; // battery code 2, charging
     add(1,0,Bytes(12,fake.rxMarker));
     add(3,0,receiver);
     add(1,fake.mask,Bytes(12,fake.txMarker));
@@ -154,6 +156,7 @@ int main(){
     assert(edge(base,conflict)==Edge::Reject);
     fake.receivers=0;
     assert(connectMic()==Interrupted);
+    assert(!receiverStatus().known && !transmitterStatus(1).known);
     fake.receivers=2;
     assert(connectMic()==WrongDevice);
     fake=Fixture{}; fake.mask=5;
@@ -167,6 +170,12 @@ int main(){
     assert(restoreMic()==Interrupted);
     fake.recording=false; fake.loop=true;
     assert(connectMic()==Unsafe && !fake.writes);
+    // Battery levels stay readable when the settings are rejected.
+    auto rx=receiverStatus();
+    auto tx=transmitterStatus(1);
+    assert(rx.known && rx.battery==2 && rx.charging);
+    assert(tx.known && tx.battery==3 && !tx.charging && tx.noise==0);
+    assert(tx.remaining==42 && tx.total==84 && !transmitterStatus(2).known);
 
     for (uint8_t wire:{1,2,4,8}) {
         fake=Fixture{}; fake.mask=wire; fake.noise=wire==4;

@@ -52,6 +52,9 @@ Packet restorePacket(const TX& base, Edge action, uint16_t seq) {
     return p;
 }
 
+// Outlives a session so a rejected configuration can still show battery levels.
+dji::Telemetry lastSeen;
+
 struct Session {
     Receiver link;
     dji::IdentityParser parser;
@@ -86,6 +89,7 @@ struct Session {
         auto prevSlot=slot();
         auto before=revision(), rxBefore=data.rxRevision;
         data.frame(f,n);
+        lastSeen=data.state;
         if (data.rxRevision!=rxBefore) lastRX=Clock::now();
         if (data.state.connectedMask>0 && !slot()) throw DeviceMismatch{};
         if (slot() && (prevSlot!=slot() || revision()!=before)) lastTX=Clock::now();
@@ -190,6 +194,7 @@ int run(F work, int failure=Interrupted) {
 
 extern "C" int connectMic() {
     active.reset();
+    lastSeen={};
     return run([]{ active=std::make_unique<Session>(); return active->prepare(); });
 }
 extern "C" int nextPower() {
@@ -199,3 +204,13 @@ extern "C" int restoreMic() {
     return run([]{ return active ? active->restore() : Interrupted; },HardwareError);
 }
 extern "C" void disconnectMic() { active.reset(); }
+extern "C" MicReceiverStatus receiverStatus() {
+    return {lastSeen.known,lastSeen.battery,lastSeen.charging};
+}
+extern "C" MicTransmitterStatus transmitterStatus(int slot) {
+    auto found=lastSeen.transmitters.find(unsigned(slot));
+    if (!lastSeen.known || found==lastSeen.transmitters.end()) return {0,-1,0,-1,-1,-1};
+    const auto& t=found->second;
+    int noise=t.noise=="none" ? 0 : t.noise=="basic" ? 1 : t.noise=="strong" ? 2 : -1;
+    return {1,t.battery,t.charging,noise,t.remaining,t.total};
+}

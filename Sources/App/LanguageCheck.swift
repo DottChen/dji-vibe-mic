@@ -25,6 +25,11 @@ extension MenuApp {
       checkPair(shortcut.spoken(in: .chinese), shortcut.spoken(in: .english))
     }
 
+    for issue in DeviceIssue.allCases {
+      checkPair(issue.title(.chinese), issue.title(.english))
+      checkPair(issue.advice(.chinese), issue.advice(.english))
+    }
+
     let suite = "VibeMic3.LanguageCheck.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
@@ -33,7 +38,7 @@ extension MenuApp {
     let preferred = AppLanguage.preferred()
     let saved: AppLanguage = preferred == .chinese ? .english : .chinese
     let model = AppModel(defaults: defaults)
-    precondition(!model.listensOnLaunch)
+    precondition(!model.listensOnLaunch && !model.selectsMic && model.telemetry == nil)
     model.startOnLaunch()
     precondition(!model.running)
     model.setListensOnLaunch(true)

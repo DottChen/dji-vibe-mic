@@ -10,6 +10,7 @@ extension AppModel {
     if powerState == .restoreFailed {
       return (l.text("请检查内录和降噪", "Check recording and noise reduction"), Studio.amber)
     }
+    if let issue { return (issue.title(l), Studio.amber) }
     if !needsHID && !anyPower {
       return (l.text("请启用按键", "Enable a button first"), Studio.silver)
     }
@@ -54,6 +55,9 @@ struct DeviceDetails: View {
       } else {
         line(lang.text("USB 接收器", "USB receiver"), model.receiver)
         line(lang.text("电源键", "Power button"), model.power)
+        if let issue = model.issue {
+          Text(issue.advice(lang)).font(.callout).foregroundStyle(Studio.amber)
+        }
         Divider()
         permission(
           lang.text("辅助功能", "Accessibility"), granted: model.trusted,
@@ -63,6 +67,14 @@ struct DeviceDetails: View {
             lang.text("输入监控", "Input Monitoring"), granted: model.monitored,
             action: { model.requestInputMonitoring() })
         }
+      }
+      if model.telemetry != nil || (!model.preview && !model.conflict) {
+        Divider()
+        levels
+      }
+      if !model.preview {
+        Divider()
+        automation
       }
       if !model.lastEvent.isEmpty {
         line(lang.text("最近操作", "Last action"), model.lastEvent)
@@ -88,6 +100,55 @@ struct DeviceDetails: View {
     .padding(20)
     .frame(width: 364)
     .environment(\.colorScheme, .dark)
+  }
+
+  @ViewBuilder private var levels: some View {
+    if let telemetry = model.telemetry {
+      ForEach(telemetry.transmitters, id: \.slot) { tx in
+        gauge(lang.text("发射器", "Transmitter"), tx.battery)
+        line(lang.text("降噪", "Noise reduction"), tx.noiseText(lang))
+        if let storage = tx.storage {
+          line(lang.text("剩余内录空间", "Storage left"), "\(storage)%")
+        }
+      }
+      gauge(lang.text("接收器", "Receiver"), telemetry.receiver)
+    } else {
+      line(
+        lang.text("电量", "Battery"),
+        !model.anyPower
+          ? lang.text("启用任一电源键后显示", "Shown when a Power shortcut is on")
+          : model.running
+            ? lang.text("等待设备数据", "Waiting for the device")
+            : lang.text("开始监听后显示", "Shown while listening"))
+    }
+  }
+
+  private func gauge(_ title: String, _ battery: Telemetry.Battery) -> some View {
+    HStack(spacing: 12) {
+      Text(title).frame(width: 104, alignment: .leading)
+      BatteryGauge(title: title, battery: battery, language: lang, showsTitle: false)
+      Text(battery.text(lang)).foregroundStyle(.secondary)
+    }
+  }
+
+  private var automation: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Toggle(
+        LoginItem.title(lang),
+        isOn: Binding(
+          get: { LoginItem.status == .enabled },
+          set: { _ in
+            LoginItem.toggle(lang)
+            model.objectWillChange.send()
+          }))
+      Toggle(
+        lang.text("启动后自动开始监听", "Start Listening on Launch"),
+        isOn: Binding(get: { model.listensOnLaunch }, set: { model.setListensOnLaunch($0) }))
+      Toggle(
+        lang.text("接入接收器时设为系统麦克风", "Use Receiver as Mic When Connected"),
+        isOn: Binding(get: { model.selectsMic }, set: { model.setSelectsMic($0) }))
+    }
+    .toggleStyle(.checkbox)
   }
 
   private func line(_ title: String, _ value: String) -> some View {

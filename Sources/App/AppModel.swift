@@ -15,18 +15,26 @@ final class AppModel: ObservableObject {
   @Published private(set) var monitored = false
   @Published private(set) var language: AppLanguage
   @Published private(set) var listensOnLaunch: Bool
+  @Published private(set) var selectsMic: Bool
+  @Published private(set) var telemetry: Telemetry?
+  @Published private(set) var issue: DeviceIssue?
   @Published private(set) var lastTrigger: TapAction?
   @Published private(set) var triggerCount: UInt = 0
   @Published private(set) var hardwarePressed: TapAction?
   @Published private(set) var receiverState: DeviceStatus = .idle
   @Published private(set) var powerState: DeviceStatus = .idle
   @Published private var event: LastEvent = .none
-  var receiver: String { receiverState.text(in: language) }
-  var power: String { powerState.text(in: language) }
+  var receiver: String { issue?.title(language) ?? receiverState.text(in: language) }
+  var power: String {
+    issue == .quadChannel && running
+      ? language.text("四声道模式下不可用", "Unavailable in four-channel mode")
+      : powerState.text(in: language)
+  }
   var lastEvent: String { event.text(in: language) }
   var receiverConnected: Bool { receiverState == .connected }
   var powerConnected: Bool { powerState == .connected }
   static let listensOnLaunchKey = "listensOnLaunch"
+  static let selectsMicKey = "selectsMic"
   let preview: Bool
   private let defaults: UserDefaults?
   private var sleeping = false
@@ -35,6 +43,8 @@ final class AppModel: ObservableObject {
   private var pending: (TapAction, Focus)?
   private var nextSend = 0
   private var activityToken: NSObjectProtocol?
+  private var suspected: (issue: DeviceIssue, since: Int)?
+  private let micInput = MicInput()
   private let loop = PowerLoop()
   private lazy var hid = Receiver(
     status: { [weak self] in self?.receiverState = $0 },
@@ -52,7 +62,9 @@ final class AppModel: ObservableObject {
       .flatMap(AppLanguage.init(rawValue:)) ?? .preferred()
     bindings = storage.map(Bindings.load(from:)) ?? Bindings()
     listensOnLaunch = storage?.bool(forKey: Self.listensOnLaunchKey) ?? false
+    selectsMic = storage?.bool(forKey: Self.selectsMicKey) ?? false
     if preview {
+      telemetry = .sample
       receiverState = .preview
       powerState = .preview
     } else {
@@ -70,8 +82,35 @@ final class AppModel: ObservableObject {
     defaults?.set(value, forKey: Self.listensOnLaunchKey)
   }
 
+  func setSelectsMic(_ value: Bool) {
+    selectsMic = value
+    defaults?.set(value, forKey: Self.selectsMicKey)
+    if !preview { micInput.setEnabled(value) }
+  }
+
+  /// Interfaces appear one by one after plugging in, so a fault must last two seconds.
+  func diagnose(_ found: DeviceIssue?, at now: Int = uptimeMS()) {
+    guard let found else {
+      suspected = nil
+      if issue != nil { issue = nil }
+      return
+    }
+    if suspected?.issue != found { suspected = (found, now) }
+    if let since = suspected?.since, now - since >= 2000, issue != found { issue = found }
+  }
+
+  func updateTelemetry(_ value: Telemetry?) {
+    telemetry = value
+    let levels = value.map {
+      "rx \($0.receiver.text(.english)), tx "
+        + $0.transmitters.map { $0.battery.text(.english) }.joined(separator: " | ")
+    }
+    mic3Log.notice("Battery: \(levels ?? "none", privacy: .public)")
+  }
+
   /// Called once per launch. Never prompts: missing access or a conflict leaves listening paused.
   func startOnLaunch() {
+    if !preview && selectsMic { micInput.setEnabled(true) }
     refresh()
     guard listensOnLaunch, !running, !conflict, permitted, anyPower || needsHID else { return }
     toggle()
@@ -232,6 +271,7 @@ final class AppModel: ObservableObject {
       let reason: DeviceStatus = conflict ? .conflict : recording ? .recordingShortcut : .paused
       receiverState = reason
       powerState = reason
+      telemetry = nil
       return
     }
     if activityToken == nil {
@@ -243,7 +283,7 @@ final class AppModel: ObservableObject {
     receiverState = needsHID ? .waitingForReceiver : .disabled
     powerState = anyPower ? .waitingForTransmitter : .disabled
     if needsHID { hid.start() }
-    if anyPower { loop.start(self) }
+    if anyPower { loop.start(self) } else { telemetry = nil }
   }
 
   func updatePower(_ status: Int32) {

@@ -66,7 +66,9 @@ Switch between **中文** and **English** at the top right. The menu bar changes
 2. For Fn alone, turn off both power mappings. To use power gestures, enable both button controls on the receiver and disable loop recording, automatic recording at power-on and low-battery recording. Check free space. The app leaves these settings and vibration unchanged.
 3. Click **Allow access**. Accessibility lets the app check focus and send shortcuts. Input Monitoring lets it read the link button. Click the status under the app name to check permissions or retry.
 4. Click **Start listening**. Wait for **Connected and listening**, then test in a blank document. Return can send a chat message. Use **Pause** before recording audio.
-5. Optional: in the menu bar menu, turn on **Open at Login** and **Start Listening on Launch**. A login launch stays in the menu bar without opening the window. Auto-start needs both permissions already granted and never prompts.
+5. Optional: in the menu bar menu, or after clicking the status under the app name, turn on **Open at Login**, **Start Listening on Launch** and **Use Receiver as Mic When Connected**. A login launch stays in the menu bar without opening the window. Auto-start needs both permissions already granted and never prompts. The microphone option switches the system input when the receiver appears and switches back when it is unplugged. A manual choice made in between is kept.
+
+While listening with a Power shortcut on, the window and menu show battery levels for the transmitter and receiver in six steps. If the receiver connects without its microphone or button interface, or is in four-channel mode, the app says so and explains the fix. Four-channel mode is not supported.
 
 Click the reset arrow next to **Shortcuts** to restore all three shortcuts and turn their switches on. Duplicate bindings are rejected, even for disabled rows. Disabling a power mapping leaves that gesture's native mic behavior in place.
 

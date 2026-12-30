@@ -23,6 +23,13 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
       Self.check()
       return
     }
+    if CommandLine.arguments.contains("--diagnose") {
+      print("issue:", DeviceIssue.scan().map { "\($0)" } ?? "none")
+      let mic = MicInput.receiver()
+      print("microphone:", mic == nil ? "not found" : "found")
+      print("default input:", mic != nil && mic == MicInput.currentInput() ? "receiver" : "other")
+      return
+    }
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     app.delegate = delegate
@@ -70,6 +77,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
     Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
       MainActor.assumeIsolated {
         MenuApp.delegate.model.refresh()
+        MenuApp.delegate.model.diagnose(DeviceIssue.scan())
         MenuApp.delegate.updateIcon()
       }
     }
@@ -106,6 +114,12 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
     row("Vibe Mic 3")
     row(lang.text("USB 接收器", "USB receiver") + "    " + model.receiver)
     row(lang.text("电源键", "Power button") + "    " + model.power)
+    if let telemetry = model.telemetry {
+      for tx in telemetry.transmitters {
+        row(lang.text("发射器电量", "Transmitter battery") + "    " + tx.battery.text(lang))
+      }
+      row(lang.text("接收器电量", "Receiver battery") + "    " + telemetry.receiver.text(lang))
+    }
     menu.addItem(.separator())
     for action in TapAction.allCases {
       let key =
@@ -138,17 +152,17 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
     if !preview {
       menu.addItem(.separator())
       let login = LoginItem.status
-      row(
-        login == .requiresApproval
-          ? lang.text("登录时自动启动（需在系统设置中允许）", "Open at Login (allow in System Settings)")
-          : lang.text("登录时自动启动", "Open at Login"),
-        #selector(toggleLoginItem))
+      row(LoginItem.title(lang), #selector(toggleLoginItem))
       menu.items.last?.state =
         login == .enabled ? .on : login == .requiresApproval ? .mixed : .off
       row(
         lang.text("启动后自动开始监听", "Start Listening on Launch"),
         #selector(toggleListensOnLaunch))
       menu.items.last?.state = model.listensOnLaunch ? .on : .off
+      row(
+        lang.text("接入接收器时设为系统麦克风", "Use Receiver as Mic When Connected"),
+        #selector(toggleSelectsMic))
+      menu.items.last?.state = model.selectsMic ? .on : .off
       menu.addItem(.separator())
     }
     row(lang.text("退出 Vibe Mic 3", "Quit Vibe Mic 3"), #selector(quit), key: "q")
@@ -169,17 +183,8 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
   @objc private func toggleListensOnLaunch() {
     model.setListensOnLaunch(!model.listensOnLaunch)
   }
-  @objc private func toggleLoginItem() {
-    do { try LoginItem.toggle() } catch {
-      let lang = model.language
-      let alert = NSAlert()
-      alert.messageText = lang.text("无法更改登录时启动", "Unable to Change Open at Login")
-      alert.informativeText = error.localizedDescription
-      alert.addButton(withTitle: lang.text("好的", "OK"))
-      NSApp.activate(ignoringOtherApps: true)
-      alert.runModal()
-    }
-  }
+  @objc private func toggleSelectsMic() { model.setSelectsMic(!model.selectsMic) }
+  @objc private func toggleLoginItem() { LoginItem.toggle(model.language) }
   @objc private func checkForUpdates() {
     updater.check(model: model) { [weak self] done in
       guard let self else { return }

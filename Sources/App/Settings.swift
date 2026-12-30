@@ -85,6 +85,22 @@ struct SettingsView: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("device.status")
         .help(lang.text("查看设备和权限", "Show device and permissions"))
+        if let telemetry = model.telemetry {
+          HStack(spacing: 16) {
+            // The app listens to one transmitter. If more are linked, warn about the weakest.
+            if let tx = telemetry.transmitters.min(by: {
+              ($0.battery.bars ?? 7) < ($1.battery.bars ?? 7)
+            }) {
+              BatteryGauge(
+                title: lang.text("发射器", "Transmitter"), battery: tx.battery, language: lang)
+            }
+            BatteryGauge(
+              title: lang.text("接收器", "Receiver"), battery: telemetry.receiver, language: lang)
+          }
+          .frame(height: 18)
+          .padding(.top, 3)
+          .accessibilityIdentifier("device.battery")
+        }
       }
       .frame(width: 260, alignment: .leading)
       .padding(.leading, 28).padding(.top, 51)

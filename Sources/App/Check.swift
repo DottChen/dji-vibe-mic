@@ -140,8 +140,49 @@ extension MenuApp {
     print(
       "PASS focus, modifiers, text roles, secure fields, Return, Fn timing, action routing, expiry, preview isolation"
     )
+    checkDevice()
     checkLanguage()
     if CommandLine.arguments.contains("--render") { render() }
+  }
+
+  private static func checkDevice() {
+    typealias Issue = DeviceIssue
+    precondition(Issue.classify(product: 0x4015, interfaces: [1, 3, 255]) == nil)
+    precondition(Issue.classify(product: 0x4015, interfaces: [255]) == .incomplete)
+    precondition(Issue.classify(product: 0x4015, interfaces: [1, 255]) == .incomplete)
+    precondition(Issue.classify(product: 0x4015, interfaces: []) == nil)
+    precondition(Issue.classify(product: 0x4115, interfaces: [1, 3, 255]) == .quadChannel)
+    precondition(Issue.classify(product: 0x1234, interfaces: [8]) == nil)
+    let model = AppModel(preview: true)
+    model.diagnose(.incomplete, at: 1000)
+    precondition(model.issue == nil)
+    model.diagnose(nil, at: 1500)
+    model.diagnose(.incomplete, at: 2500)
+    model.diagnose(.incomplete, at: 4000)
+    precondition(model.issue == nil)
+    model.diagnose(.incomplete, at: 4500)
+    precondition(model.issue == .incomplete)
+    model.diagnose(nil, at: 4600)
+    precondition(model.issue == nil)
+
+    let bars = (0...8).map { Telemetry.Battery(code: $0, charging: false).bars }
+    precondition(bars == [nil, 6, 5, 4, 3, 2, 1, 0, nil])
+    precondition(Telemetry.Battery(code: 6, charging: false).low)
+    precondition(!Telemetry.Battery(code: 6, charging: true).low)
+    precondition(!Telemetry.Battery(code: 0, charging: false).low)
+
+    var input = InputSwitch()
+    precondition(input.update(mic: nil, current: "built-in") == nil)
+    precondition(input.update(mic: "dji", current: "built-in") == "dji")
+    precondition(input.update(mic: "dji", current: "dji") == nil)
+    precondition(input.update(mic: nil, current: "webcam") == "built-in")
+    precondition(input.update(mic: nil, current: "built-in") == nil)
+    // A manual choice is neither overridden nor undone on unplug.
+    precondition(input.update(mic: "dji", current: "built-in") == "dji")
+    precondition(input.update(mic: "dji", current: "webcam") == nil)
+    precondition(input.update(mic: "dji", current: "webcam") == nil)
+    precondition(input.update(mic: nil, current: "webcam") == nil)
+    print("PASS connection faults, battery levels and input switching")
   }
 
   // --render also exercises the real Metal pipeline instead of accepting the fallback image.
@@ -198,6 +239,13 @@ extension MenuApp {
       let data = rep.representation(using: .png, properties: [:])!
       let url = URL(fileURLWithPath: language == .chinese ? "preview-zh.png" : "preview-en.png")
       try! data.write(to: url, options: .atomic)
+      let details = NSHostingView(rootView: DeviceDetails(model: model).background(Studio.panel))
+      details.frame = NSRect(origin: .zero, size: details.fittingSize)
+      details.layoutSubtreeIfNeeded()
+      let sheet = details.bitmapImageRepForCachingDisplay(in: details.bounds)!
+      details.cacheDisplay(in: details.bounds, to: sheet)
+      try! sheet.representation(using: .png, properties: [:])!.write(
+        to: URL(fileURLWithPath: "details-\(language.id).png"), options: .atomic)
     }
     print("PASS native window size and both preview renders")
   }
