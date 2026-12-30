@@ -132,6 +132,11 @@ extension MenuApp {
       browserDownloadURL: URL(string: "https://example.com/arm64.dmg")!, size: 1024)
     precondition(Updater.selectAsset(from: [dmg, x64Zip, armZip], arch: "arm64") == armZip)
     precondition(Updater.selectAsset(from: [dmg, x64Zip, armZip], arch: "x86_64") == x64Zip)
+    precondition(
+      Updater.tag(fromReleaseURL: URL(string: "https://github.com/DottChen/dji-vibe-mic/releases/tag/v0.2.3")!)
+        == "v0.2.3")
+    precondition(
+      Updater.tag(fromReleaseURL: URL(string: "https://github.com/DottChen/dji-vibe-mic/releases")!) == nil)
     print(
       "PASS focus, modifiers, text roles, secure fields, Return, Fn timing, action routing, expiry, preview isolation"
     )

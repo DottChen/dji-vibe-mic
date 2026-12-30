@@ -306,23 +306,82 @@ final class Updater {
     }
   }
 
-  nonisolated private static func githubRequest(url: URL) -> URLRequest {
+  nonisolated private static func githubRequest(url: URL, api: Bool = false) -> URLRequest {
     var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-    request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+    if api {
+      request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+    }
     request.setValue("VibeMic3/\(currentVersionString)", forHTTPHeaderField: "User-Agent")
     return request
   }
 
+  nonisolated static func tag(fromReleaseURL url: URL) -> String? {
+    let parts = url.pathComponents
+    guard let idx = parts.firstIndex(of: "tag"), idx + 1 < parts.count else { return nil }
+    let value = parts[idx + 1]
+    return value.isEmpty ? nil : value
+  }
+
+  nonisolated private static func fetchLatestManifest() async -> GitHubRelease? {
+    let url = URL(string: "https://github.com/\(repository)/releases/latest/download/latest.json")!
+    guard let (data, response) = try? await URLSession.shared.data(for: githubRequest(url: url)),
+      let http = response as? HTTPURLResponse, http.statusCode == 200,
+      let release = try? JSONDecoder().decode(GitHubRelease.self, from: data),
+      !release.draft
+    else { return nil }
+    return release
+  }
+
+  nonisolated private static func fetchLatestViaWebRedirect() async -> GitHubRelease? {
+    let latestURL = URL(string: "https://github.com/\(repository)/releases/latest")!
+    var request = githubRequest(url: latestURL)
+    request.httpMethod = "HEAD"
+    guard let (_, response) = try? await URLSession.shared.data(for: request),
+      let http = response as? HTTPURLResponse, (200..<400).contains(http.statusCode),
+      let finalURL = http.url,
+      let tag = tag(fromReleaseURL: finalURL),
+      let version = UpdateVersion(tag)
+    else { return nil }
+
+    let assetName = "Vibe-Mic-3-\(version)-macOS-\(currentArch).zip"
+    let assetURL = URL(
+      string: "https://github.com/\(repository)/releases/download/\(tag)/\(assetName)")!
+    var assets: [ReleaseAsset] = []
+    var head = githubRequest(url: assetURL)
+    head.httpMethod = "HEAD"
+    if let (_, assetResp) = try? await URLSession.shared.data(for: head),
+      let assetHTTP = assetResp as? HTTPURLResponse, (200..<300).contains(assetHTTP.statusCode)
+    {
+      let size = max(0, Int(assetHTTP.expectedContentLength))
+      assets.append(ReleaseAsset(name: assetName, browserDownloadURL: assetURL, size: size))
+    }
+
+    return GitHubRelease(
+      tagName: tag,
+      name: "Vibe Mic 3 \(tag)",
+      body: nil,
+      htmlURL: finalURL,
+      draft: false,
+      prerelease: false,
+      assets: assets
+    )
+  }
+
   nonisolated private static func fetchLatestRelease() async throws -> GitHubRelease {
+    if let manifest = await fetchLatestManifest() { return manifest }
+    if let web = await fetchLatestViaWebRedirect() { return web }
+
     let latestURL = URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!
-    let (data, response) = try await URLSession.shared.data(for: githubRequest(url: latestURL))
+    let (data, response) = try await URLSession.shared.data(
+      for: githubRequest(url: latestURL, api: true))
     let status = (response as? HTTPURLResponse)?.statusCode ?? 0
     if status == 200 {
       return try JSONDecoder().decode(GitHubRelease.self, from: data)
     }
     if status == 404 {
       let listURL = URL(string: "https://api.github.com/repos/\(repository)/releases?per_page=10")!
-      let (listData, listResp) = try await URLSession.shared.data(for: githubRequest(url: listURL))
+      let (listData, listResp) = try await URLSession.shared.data(
+        for: githubRequest(url: listURL, api: true))
       let listStatus = (listResp as? HTTPURLResponse)?.statusCode ?? 0
       guard listStatus == 200 else { throw UpdateError.httpStatus(listStatus) }
       let releases = try JSONDecoder().decode([GitHubRelease].self, from: listData)

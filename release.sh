@@ -110,7 +110,31 @@ if [[ -n "${NOTARY_PROFILE:-}" ]]; then
 fi
 hdiutil verify "$dmg_path" >/dev/null
 
-printf 'Artifacts ready:\n  %s\n  %s\n' "$zip_path" "$dmg_path"
+manifest_path="$release_dir/latest.json"
+zip_size=$(stat -f%z "$zip_path")
+dmg_size=$(stat -f%z "$dmg_path")
+notes=$(git log -1 --pretty=%B 2>/dev/null || true)
+python3 - "$manifest_path" "$REPO" "$tag" "$zip_name" "$zip_size" "$dmg_name" "$dmg_size" "$notes" <<'PY'
+import json, sys
+out, repo, tag, zip_name, zip_size, dmg_name, dmg_size, notes = sys.argv[1:]
+base = f"https://github.com/{repo}/releases/download/{tag}"
+payload = {
+    "tag_name": tag,
+    "name": f"Vibe Mic 3 {tag}",
+    "body": notes.strip(),
+    "html_url": f"https://github.com/{repo}/releases/tag/{tag}",
+    "draft": False,
+    "prerelease": False,
+    "assets": [
+        {"name": zip_name, "browser_download_url": f"{base}/{zip_name}", "size": int(zip_size)},
+        {"name": dmg_name, "browser_download_url": f"{base}/{dmg_name}", "size": int(dmg_size)},
+    ],
+}
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(payload, f, ensure_ascii=False, indent=2)
+PY
+
+printf 'Artifacts ready:\n  %s\n  %s\n  %s\n' "$zip_path" "$dmg_path" "$manifest_path"
 
 if [[ "$PUBLISH" == true ]]; then
     if ! command -v gh >/dev/null 2>&1; then
@@ -118,9 +142,9 @@ if [[ "$PUBLISH" == true ]]; then
         exit 1
     fi
     if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
-        gh release upload "$tag" "$zip_path" "$dmg_path" --repo "$REPO" --clobber
+        gh release upload "$tag" "$zip_path" "$dmg_path" "$manifest_path" --repo "$REPO" --clobber
     else
-        gh release create "$tag" "$zip_path" "$dmg_path" \
+        gh release create "$tag" "$zip_path" "$dmg_path" "$manifest_path" \
             --repo "$REPO" \
             --title "Vibe Mic 3 ${tag}" \
             --generate-notes

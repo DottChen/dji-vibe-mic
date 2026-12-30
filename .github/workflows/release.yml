@@ -110,12 +110,13 @@ jobs:
           arch=$(uname -m)
           zip_path=".build/release/Vibe-Mic-3-${VERSION}-macOS-${arch}.zip"
           dmg_path=".build/release/Vibe-Mic-3-${VERSION}-macOS-${arch}.dmg"
+          manifest_path=".build/release/latest.json"
           commit_msg=$(git log -1 --pretty=%B)
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$zip_path" "$dmg_path" --clobber
+            gh release upload "$TAG" "$zip_path" "$dmg_path" "$manifest_path" --clobber
           else
-            gh release create "$TAG" "$zip_path" "$dmg_path" \
+            gh release create "$TAG" "$zip_path" "$dmg_path" "$manifest_path" \
               --target "$GITHUB_SHA" \
               --title "Vibe Mic 3 ${TAG}" \
               --notes "$commit_msg"
