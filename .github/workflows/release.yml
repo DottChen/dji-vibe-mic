@@ -1,20 +1,19 @@
-name: Auto Release
+name: Release
 
+# Run by hand from main after bumping the version in Resources/Info.plist.
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: auto-release-main
+  group: release-main
   cancel-in-progress: false
 
 jobs:
   release:
+    if: github.ref == 'refs/heads/main'
     runs-on: macos-26
     timeout-minutes: 25
     env:
@@ -22,6 +21,22 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Read release version
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist)
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1 || [[ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]]; then
+            echo "::error::$tag already exists. Bump the version in Resources/Info.plist first." >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          printf 'Release version: %s\n' "$version"
 
       - name: Verify signing secrets
         env:
@@ -61,19 +76,6 @@ jobs:
 
           security find-identity -v -p codesigning
 
-      - name: Compute release version
-        id: version
-        run: |
-          set -euo pipefail
-          current=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist)
-          base_mm=$(printf '%s' "$current" | awk -F. '{printf "%s.%s", $1, ($2=="" ? "0" : $2)}')
-          version="${base_mm}.${GITHUB_RUN_NUMBER}"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" Resources/Info.plist
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $GITHUB_RUN_NUMBER" Resources/Info.plist
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=v$version" >> "$GITHUB_OUTPUT"
-          printf 'Release version: %s (build %s)\n' "$version" "$GITHUB_RUN_NUMBER"
-
       - name: Configure optional Apple notarization
         id: notary
         env:
@@ -111,16 +113,12 @@ jobs:
           zip_path=".build/release/Vibe-Mic-3-${VERSION}-macOS-${arch}.zip"
           dmg_path=".build/release/Vibe-Mic-3-${VERSION}-macOS-${arch}.dmg"
           manifest_path=".build/release/latest.json"
-          commit_msg=$(git log -1 --pretty=%B)
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$zip_path" "$dmg_path" "$manifest_path" --clobber
-          else
-            gh release create "$TAG" "$zip_path" "$dmg_path" "$manifest_path" \
-              --target "$GITHUB_SHA" \
-              --title "Vibe Mic 3 ${TAG}" \
-              --notes "$commit_msg"
-          fi
+          # Fails if the release appeared meanwhile. Published files are never replaced.
+          gh release create "$TAG" "$zip_path" "$dmg_path" "$manifest_path" \
+            --target "$GITHUB_SHA" \
+            --title "Vibe Mic 3 ${TAG}" \
+            --generate-notes
 
       - name: Cleanup keychain
         if: always()
