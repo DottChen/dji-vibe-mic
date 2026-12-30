@@ -86,11 +86,11 @@ struct Focus {
   let pid: pid_t
   private let window: AXUIElement?
   private let element: AXUIElement?
-  private var globalFn: Bool { window == nil && element == nil }
 
   // Counts and elapsed time only. No key codes or mouse coordinates.
   // This also catches edits inside one shared accessibility element.
   private let inputStamp: [UInt32]
+  private let globalTrigger: Bool
   private static let interactions: [CGEventType] = [
     .leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .keyUp, .flagsChanged, .scrollWheel,
   ]
@@ -232,39 +232,43 @@ struct Focus {
     // the editor when macOS specifically authorizes event posting. Keep all other
     // shortcuts on the original window + focused-element checks.
     if isGlobal && CGPreflightPostEventAccess() {
-      return Focus(pid: app.processIdentifier, window: nil, element: nil, inputStamp: stamp)
+      return Focus(
+        pid: app.processIdentifier, window: nil, element: nil, inputStamp: stamp,
+        globalTrigger: true)
     }
     let target = AXUIElementCreateApplication(app.processIdentifier)
-    AXUIElementSetMessagingTimeout(target, forReturn ? 0.115 : 0.04)
-    var trustworthy = true
-    func identity(_ name: String) -> AXUIElement? {
+    AXUIElementSetMessagingTimeout(target, forReturn ? 0.2 : 0.08)
+    func query(_ name: String) -> (AXUIElement?, AXError) {
       var ref: CFTypeRef?
       let code = AXUIElementCopyAttributeValue(target, name as CFString, &ref)
-      if code == .apiDisabled || code == .cannotComplete || code == .invalidUIElement {
-        trustworthy = false
-      }
       guard code == .success, let ref, CFGetTypeID(ref) == AXUIElementGetTypeID() else {
-        return nil
+        return (nil, code)
       }
-      return (ref as! AXUIElement)
+      return ((ref as! AXUIElement), code)
     }
-    let window = identity(kAXFocusedWindowAttribute)
-    let element = identity(kAXFocusedUIElementAttribute)
-    guard trustworthy, let window, let element, stamp == activity(),
-      uptimeMS() - started < (forReturn ? 210 : 100),
+    let (window, winCode) = query(kAXFocusedWindowAttribute)
+    let (element, elemCode) = query(kAXFocusedUIElementAttribute)
+    let apiDisabled = winCode == .apiDisabled || elemCode == .apiDisabled
+    let elapsed = uptimeMS() - started
+    let withinBudget = elapsed < (forReturn ? 300 : 150)
+    let sameFrontmost =
       NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
+    guard !apiDisabled, stamp == activity(), withinBudget, sameFrontmost,
+      !special || (window != nil && element != nil)
     else {
-      mic3Log.notice("No stable input focus")
+      mic3Log.notice(
+        "No stable input focus: app=\(app.bundleIdentifier ?? "?",privacy:.public) win=\(winCode.rawValue,privacy:.public) elem=\(elemCode.rawValue,privacy:.public) elapsed=\(elapsed,privacy:.public)ms special=\(special,privacy:.public)"
+      )
       return nil
     }
-    if special {
+    if special, let element {
       var role: CFTypeRef?
       var subrole: CFTypeRef?
       let rc = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
       let subrc = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
       guard rc == .success,
         supportsReturn(role: role as? String, subrole: subrole as? String, subroleStatus: subrc),
-        !IsSecureEventInputEnabled(), activity() == stamp, uptimeMS() - started < 210,
+        !IsSecureEventInputEnabled(), activity() == stamp, uptimeMS() - started < 300,
         NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
       else {
         mic3Log.notice("Residual command outside verified text field")
@@ -272,7 +276,9 @@ struct Focus {
       }
       mic3Log.notice("Text input: isolated Return")
     }
-    return Focus(pid: app.processIdentifier, window: window, element: element, inputStamp: stamp)
+    return Focus(
+      pid: app.processIdentifier, window: window, element: element, inputStamp: stamp,
+      globalTrigger: false)
   }
 
   /// Attach standard left-side hardware modifier masks (from IOLLEvent.h) for
@@ -334,25 +340,27 @@ struct Focus {
 
   func send(_ shortcut: Shortcut, recheck: Bool = true) -> Bool {
     let started = uptimeMS()
-    guard !globalFn || shortcut == Shortcut(63) || shortcut.isModifierChord else { return false }
+    guard !globalTrigger || shortcut == Shortcut(63) || shortcut.isModifierChord else {
+      return false
+    }
     if recheck {
       guard
         let end = Self.current(
-          forFn: globalFn && shortcut == Shortcut(63),
-          forModifierChord: globalFn && shortcut.isModifierChord,
+          forFn: globalTrigger && shortcut == Shortcut(63),
+          forModifierChord: globalTrigger && shortcut.isModifierChord,
           forReturn: shortcut == Shortcut(36)), pid == end.pid,
         window == end.window, element == end.element,
         inputStamp == end.inputStamp
       else { return false }
     }
     let isolate =
-      globalFn && (shortcut == Shortcut(63) || shortcut.isModifierChord)
+      globalTrigger && (shortcut == Shortcut(63) || shortcut.isModifierChord)
       && !CGEventSource.flagsState(.combinedSessionState).intersection(Shortcut.mask).isEmpty
     let sequence = Self.events(for: shortcut, isolate: isolate)
     if isolate { mic3Log.notice("Isolated global modifier pulse") }
     guard !sequence.isEmpty, Self.activity() == inputStamp,
       NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-      !IsSecureEventInputEnabled(), uptimeMS() - started < (shortcut == Shortcut(36) ? 210 : 100)
+      !IsSecureEventInputEnabled(), uptimeMS() - started < (shortcut == Shortcut(36) ? 300 : 150)
     else { return false }
     Self.post(sequence, for: shortcut, emit: { $0.post(tap: .cghidEventTap) }) { delay, release in
       DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay)) {
