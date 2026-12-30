@@ -4,11 +4,12 @@ import RemoteCore
 import SwiftUI
 
 @main
-final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
   static let delegate = MenuApp()
   private let instance = Instance()
   private let preview = CommandLine.arguments.contains("--preview")
   private lazy var model = AppModel(preview: preview)
+  private let updater = Updater()
   private lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   private var window: NSWindow?
   private var languageObserver: AnyCancellable?
@@ -36,10 +37,12 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let menu = NSMenu()
     menu.delegate = self
     item.menu = menu
+    rebuildMainMenu()
     languageObserver = model.$language.removeDuplicates().sink { [weak self] _ in
       DispatchQueue.main.async { [weak self] in
         guard let self else { return }
         self.window?.title = self.model.windowTitle
+        self.rebuildMainMenu()
         self.updateIcon()
       }
     }
@@ -101,6 +104,9 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     menu.addItem(.separator())
     row(lang.text("按键设置…", "Shortcuts…"), #selector(show), key: ",")
+    if !preview {
+      row(lang.text("检查更新…", "Check for Updates…"), #selector(checkForUpdates))
+    }
     let picker = NSMenu()
     for language in AppLanguage.allCases {
       let choice = picker.addItem(
@@ -133,7 +139,63 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     model.toggle()
     updateIcon()
   }
+  @objc private func checkForUpdates() {
+    updater.check(model: model) { [weak self] done in
+      guard let self else { return }
+      self.closing = true
+      self.model.shutdown(done)
+    }
+  }
   @objc private func quit() { NSApp.terminate(nil) }
+
+  private func rebuildMainMenu() {
+    let lang = model.language
+    let bar = NSMenu()
+
+    let appRoot = NSMenuItem()
+    let appMenu = NSMenu(title: "Vibe Mic 3")
+    appMenu.addItem(
+      withTitle: lang.text("关于 Vibe Mic 3", "About Vibe Mic 3"),
+      action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+    if !preview {
+      let updateItem = appMenu.addItem(
+        withTitle: lang.text("检查更新…", "Check for Updates…"),
+        action: #selector(checkForUpdates), keyEquivalent: "")
+      updateItem.target = self
+    }
+    appMenu.addItem(.separator())
+    appMenu.addItem(
+      withTitle: lang.text("隐藏 Vibe Mic 3", "Hide Vibe Mic 3"),
+      action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+    let hideOthers = appMenu.addItem(
+      withTitle: lang.text("隐藏其他", "Hide Others"),
+      action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+    hideOthers.keyEquivalentModifierMask = [.command, .option]
+    appMenu.addItem(
+      withTitle: lang.text("全部显示", "Show All"),
+      action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+    appMenu.addItem(.separator())
+    let quitItem = appMenu.addItem(
+      withTitle: lang.text("退出 Vibe Mic 3", "Quit Vibe Mic 3"),
+      action: #selector(quit), keyEquivalent: "q")
+    quitItem.target = self
+    appRoot.submenu = appMenu
+    bar.addItem(appRoot)
+
+    let windowRoot = NSMenuItem()
+    let windowMenu = NSMenu(title: lang.text("窗口", "Window"))
+    windowMenu.addItem(
+      withTitle: lang.text("关闭", "Close"),
+      action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+    windowMenu.addItem(
+      withTitle: lang.text("最小化", "Minimize"),
+      action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+    windowRoot.submenu = windowMenu
+    bar.addItem(windowRoot)
+
+    NSApp.mainMenu = bar
+    NSApp.windowsMenu = windowMenu
+  }
 
   static func makeWindow(model: AppModel) -> NSWindow {
     let rect = NSRect(origin: .zero, size: Studio.size)
@@ -159,11 +221,26 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   @objc private func show() {
     if window == nil {
-      window = Self.makeWindow(model: model)
-      window?.center()
+      let pane = Self.makeWindow(model: model)
+      pane.delegate = self
+      pane.center()
+      window = pane
     }
+    let switched = NSApp.activationPolicy() != .regular
+    if switched { NSApp.setActivationPolicy(.regular) }
     NSApp.activate(ignoringOtherApps: true)
     window?.makeKeyAndOrderFront(nil)
+    if switched {
+      DispatchQueue.main.async { [weak self] in
+        NSApp.activate(ignoringOtherApps: true)
+        self?.window?.makeKeyAndOrderFront(nil)
+      }
+    }
+  }
+
+  func windowWillClose(_ notification: Notification) {
+    guard !closing, !updater.isBusy else { return }
+    NSApp.setActivationPolicy(.accessory)
   }
 
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool

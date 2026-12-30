@@ -97,14 +97,26 @@ final class AppModel: ObservableObject {
     refresh()
     guard !preview, !conflict, !shuttingDown else { return }
     if needsHID && !monitored {
-      if IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeUnknown {
-        _ = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
-      } else {
-        openPrivacy("ListenEvent")
-      }
+      requestInputMonitoring()
     } else if !trusted {
-      Focus.request()
-      if !Focus.allowed { openPrivacy("Accessibility") }
+      requestAccessibility()
+    }
+  }
+
+  func requestAccessibility() {
+    refresh()
+    guard !preview, !conflict, !shuttingDown, !trusted else { return }
+    Focus.request()
+    if !Focus.allowed { openPrivacy("Accessibility") }
+  }
+
+  func requestInputMonitoring() {
+    refresh()
+    guard !preview, !conflict, !shuttingDown, !monitored else { return }
+    if IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeUnknown {
+      _ = IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)
+    } else {
+      openPrivacy("ListenEvent")
     }
   }
 
@@ -224,7 +236,9 @@ final class AppModel: ObservableObject {
   private func target(_ action: TapAction, at time: Int) -> Focus? {
     guard active, !inMenu, bindings.enabled(action), time >= nextSend else { return nil }
     let key = bindings[action]
-    return Focus.current(since: time, forFn: key == Shortcut(63), forReturn: key == Shortcut(36))
+    return Focus.current(
+      since: time, forFn: key == Shortcut(63), forModifierChord: key.isModifierChord,
+      forReturn: key == Shortcut(36))
   }
 
   private func post(_ action: TapAction, to focus: Focus?) {
@@ -233,7 +247,7 @@ final class AppModel: ObservableObject {
       event = .inputChanged
       return
     }
-    if key == Shortcut(63) { nextSend = uptimeMS() + 25 }
+    if key == Shortcut(63) || key.isModifierChord { nextSend = uptimeMS() + 25 }
     didSend(action, key: key)
   }
 

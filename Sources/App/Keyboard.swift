@@ -26,6 +26,7 @@ extension Shortcut {
     if flags.contains(.maskAlternate) { caps.append("⌥") }
     if flags.contains(.maskShift) { caps.append("⇧") }
     if flags.contains(.maskCommand) { caps.append("⌘") }
+    if isModifierChord { return caps }
     let symbols: [UInt16: String] = [
       36: "↩", 48: "⇥", 49: language.text("空格", "Space"), 51: "⌫", 53: "Esc", 64: "F17",
       71: language.text("清除", "Clear"),
@@ -175,7 +176,10 @@ struct Focus {
     }
   }
 
-  static func current(since arrival: Int? = nil, forFn: Bool = false, forReturn: Bool = false)
+  static func current(
+    since arrival: Int? = nil, forFn: Bool = false, forModifierChord: Bool = false,
+    forReturn: Bool = false
+  )
     -> Focus?
   {
     let started = uptimeMS()
@@ -221,7 +225,7 @@ struct Focus {
     // A global Fn tap has no text target. Only skip querying the editor
     // when macOS specifically authorizes event posting. Keep all other
     // shortcuts on the original window + focused-element checks.
-    if forFn && CGPreflightPostEventAccess() {
+    if (forFn || forModifierChord) && CGPreflightPostEventAccess() {
       return Focus(pid: app.processIdentifier, window: nil, element: nil, inputStamp: stamp)
     }
     let target = AXUIElementCreateApplication(app.processIdentifier)
@@ -291,19 +295,26 @@ struct Focus {
     emit: @escaping (CGEvent) -> Void,
     later: (Int, @escaping @MainActor () -> Void) -> Void
   ) {
-    guard shortcut == Shortcut(63), sequence.count == 2 else {
+    guard (shortcut == Shortcut(63) || shortcut.isModifierChord),
+      sequence.count >= 2, sequence.count.isMultiple(of: 2)
+    else {
       sequence.forEach(emit)
       return
     }
-    let release = sequence[1]
-    emit(sequence[0])
-    later(24) { emit(release) }
+    let split = sequence.count / 2
+    let press = sequence[..<split]
+    let release = sequence[split...]
+    press.forEach(emit)
+    later(24) { release.forEach(emit) }
   }
 
   func send(_ shortcut: Shortcut) -> Bool {
     let started = uptimeMS()
-    guard !globalFn || shortcut == Shortcut(63),
-      let end = Self.current(forFn: globalFn, forReturn: shortcut == Shortcut(36)), pid == end.pid,
+    guard !globalFn || shortcut == Shortcut(63) || shortcut.isModifierChord,
+      let end = Self.current(
+        forFn: globalFn && shortcut == Shortcut(63),
+        forModifierChord: globalFn && shortcut.isModifierChord,
+        forReturn: shortcut == Shortcut(36)), pid == end.pid,
       window == end.window, element == end.element,
       inputStamp == end.inputStamp
     else { return false }
@@ -319,9 +330,9 @@ struct Focus {
     Self.post(sequence, for: shortcut, emit: { $0.post(tap: .cghidEventTap) }) { delay, release in
       DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay)) {
         release()
-        mic3Log.notice("Fn up posted")
+        mic3Log.notice("Modifier pulse up posted")
       }
-      mic3Log.notice("Fn down posted")
+      mic3Log.notice("Modifier pulse down posted")
     }
     return true
   }

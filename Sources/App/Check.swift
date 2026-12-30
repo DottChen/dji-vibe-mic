@@ -88,6 +88,46 @@ extension MenuApp {
     precondition(emitted == [.flagsChanged])
     scheduled?()
     precondition(emitted == [.flagsChanged, .flagsChanged])
+
+    let ctrlOpt = Shortcut.modifierChord([.maskControl, .maskAlternate])
+    precondition(ctrlOpt.keycaps(in: .chinese) == ["⌃", "⌥"])
+    precondition(ctrlOpt.keycaps(in: .english) == ["⌃", "⌥"])
+    precondition(ctrlOpt.spoken(in: .chinese) == "Control，Option")
+    precondition(ctrlOpt.spoken(in: .english) == "Control, Option")
+    let ctrlOptEvents = Focus.events(for: ctrlOpt)
+    precondition(ctrlOptEvents.count == 4 && ctrlOptEvents.allSatisfy { $0.type == .flagsChanged })
+    precondition(
+      ctrlOptEvents.map { $0.getIntegerValueField(.keyboardEventKeycode) } == [59, 58, 58, 59])
+    precondition(
+      ctrlOptEvents.map { $0.flags.intersection(Shortcut.mask) } == [
+        .maskControl, [.maskControl, .maskAlternate], .maskControl, [],
+      ])
+    var chordEmitted: [CGEventType] = []
+    var chordScheduled: (() -> Void)?
+    Focus.post(ctrlOptEvents, for: ctrlOpt, emit: { chordEmitted.append($0.type) }) {
+      delay, release in
+      precondition(delay == 24)
+      chordScheduled = release
+    }
+    precondition(chordEmitted == [.flagsChanged, .flagsChanged])
+    chordScheduled?()
+    precondition(chordEmitted == [.flagsChanged, .flagsChanged, .flagsChanged, .flagsChanged])
+
+    precondition(UpdateVersion("0.2.0")! < UpdateVersion("0.2.1")!)
+    precondition(UpdateVersion("v0.2.9")! < UpdateVersion("v0.10.0")!)
+    precondition(UpdateVersion("mic3-v0.2.0")! == UpdateVersion("0.2.0")!)
+    precondition(UpdateVersion("v0.2.1-beta.1")! < UpdateVersion("v0.2.1")!)
+    let armZip = ReleaseAsset(
+      name: "Vibe-Mic-3-0.2.1-macOS-arm64.zip",
+      browserDownloadURL: URL(string: "https://example.com/arm64.zip")!, size: 1024)
+    let x64Zip = ReleaseAsset(
+      name: "Vibe-Mic-3-0.2.1-macOS-x86_64.zip",
+      browserDownloadURL: URL(string: "https://example.com/x64.zip")!, size: 1024)
+    let dmg = ReleaseAsset(
+      name: "Vibe-Mic-3-0.2.1-macOS-arm64.dmg",
+      browserDownloadURL: URL(string: "https://example.com/arm64.dmg")!, size: 1024)
+    precondition(Updater.selectAsset(from: [dmg, x64Zip, armZip], arch: "arm64") == armZip)
+    precondition(Updater.selectAsset(from: [dmg, x64Zip, armZip], arch: "x86_64") == x64Zip)
     print(
       "PASS focus, modifiers, text roles, secure fields, Return, Fn timing, action routing, expiry, preview isolation"
     )

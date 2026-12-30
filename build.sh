@@ -35,6 +35,28 @@ done
 cp -X Licenses/*.txt "$out/Resources/Licenses/"
 cp -X NOTICE.md "$out/Resources/"
 
+if [[ -z "${SIGN_IDENTITY:-}" ]]; then
+    mapfile_ids=()
+    while IFS= read -r line; do
+        [[ -n "$line" ]] && mapfile_ids+=("$line")
+    done < <(security find-identity -v -p codesigning 2>/dev/null \
+        | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p')
+    if (( ${#mapfile_ids[@]} == 1 )); then
+        SIGN_IDENTITY="${mapfile_ids[0]}"
+    elif (( ${#mapfile_ids[@]} > 1 )); then
+        echo "Multiple Developer ID Application certificates found. Set SIGN_IDENTITY explicitly:" >&2
+        printf '  %s\n' "${mapfile_ids[@]}" >&2
+        exit 1
+    else
+        SIGN_IDENTITY="-"
+    fi
+fi
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+    sign_flags=(--force --sign - --timestamp=none)
+else
+    sign_flags=(--force --sign "$SIGN_IDENTITY" --options runtime --timestamp)
+fi
+
 # Change only the bundled copy. The linker picks up its new install name.
 cp -Xf "$prefix/lib/$library" "$embedded"
 chmod u+w "$embedded"
@@ -45,7 +67,7 @@ if [[ -n "$minimum" && "$minimum" != 26.0 ]] && (( ${minimum%%.*} >= 26 )); then
 fi
 if codesign -d "$embedded" 2>/dev/null; then codesign --remove-signature "$embedded"; fi
 install_name_tool -id "$install_name" "$embedded"
-codesign --force --sign - --timestamp=none "$embedded"
+codesign "${sign_flags[@]}" "$embedded"
 
 clang++ -std=c++17 -Wall -O2 -I"$prefix/include/libusb-1.0" \
     -c Sources/Bridge/power.cpp -o .build/power.o
@@ -60,8 +82,9 @@ stage=$(mktemp -d "${TMPDIR:-/tmp}/VibeMic3.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
 staged="$stage/Vibe Mic 3.app"
 ditto --norsrc --noextattr "$app" "$staged"
-codesign --force --sign - --timestamp=none "$staged"
+codesign "${sign_flags[@]}" "$staged/Contents/Frameworks/$library"
+codesign "${sign_flags[@]}" "$staged"
 codesign --verify --strict --deep "$staged"
 ditto --norsrc --noextattr "$staged" "$app"
 codesign --verify --deep "$app"
-printf 'Built %s\n' "$app"
+printf 'Built %s (signed with: %s)\n' "$app" "$SIGN_IDENTITY"

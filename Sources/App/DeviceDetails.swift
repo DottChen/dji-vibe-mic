@@ -55,13 +55,13 @@ struct DeviceDetails: View {
         line(lang.text("USB 接收器", "USB receiver"), model.receiver)
         line(lang.text("电源键", "Power button"), model.power)
         Divider()
-        permission(lang.text("辅助功能", "Accessibility"), granted: model.trusted)
+        permission(
+          lang.text("辅助功能", "Accessibility"), granted: model.trusted,
+          action: { model.requestAccessibility() })
         if model.needsHID {
-          permission(lang.text("输入监控", "Input Monitoring"), granted: model.monitored)
-        }
-        if !model.permitted {
-          Button(lang.text("允许访问…", "Allow access…")) { model.requestAccess() }
-            .disabled(model.recording)
+          permission(
+            lang.text("输入监控", "Input Monitoring"), granted: model.monitored,
+            action: { model.requestInputMonitoring() })
         }
       }
       if !model.lastEvent.isEmpty {
@@ -97,15 +97,20 @@ struct DeviceDetails: View {
     }
   }
 
-  private func permission(_ title: String, granted: Bool) -> some View {
-    HStack {
+  private func permission(_ title: String, granted: Bool, action: @escaping () -> Void) -> some View
+  {
+    HStack(spacing: 8) {
       Text(title)
       Spacer()
       Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle")
         .foregroundStyle(granted ? Studio.green : Studio.amber)
+        .accessibilityLabel(
+          granted ? lang.text("已允许", "Allowed") : lang.text("未允许", "Not allowed"))
+      if !granted {
+        Button(lang.text("允许访问…", "Allow access…"), action: action)
+          .controlSize(.small)
+          .disabled(model.recording)
+      }
     }
-    .accessibilityElement(children: .ignore)
-    .accessibilityLabel(title)
-    .accessibilityValue(granted ? lang.text("已允许", "Allowed") : lang.text("未允许", "Not allowed"))
   }
 }

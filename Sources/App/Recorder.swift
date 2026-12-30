@@ -32,6 +32,8 @@ struct ShortcutRecorder: NSViewRepresentable {
         var config: ShortcutRecorder?
         private var monitor: Any?
         private var candidate: UInt16?
+        private var chord: CGEventFlags = []
+        private var chordAborted = false
         private var fnHeld = false
         private enum Issue { case fnOnly, missingModifier, conflict }
         private var issue: Issue?
@@ -105,8 +107,8 @@ struct ShortcutRecorder: NSViewRepresentable {
                 let spoken = config.shortcut.spoken(in: language)
                 setAccessibilityLabel(language.text("修改快捷键，当前为\(spoken)", "Change shortcut, currently \(spoken)"))
                 toolTip = language.text(
-                    "点按后输入快捷键，也可单独按 Fn 等修饰键",
-                    "Click to record a shortcut or a single modifier such as Fn.")
+                    "点按后输入快捷键，也可按 Fn 或 ⌃⌥ 等修饰键组合",
+                    "Click to record a shortcut, single modifier such as Fn, or modifier combo such as ⌃⌥.")
             }
             setAccessibilityHelp(toolTip)
             needsDisplay = true
@@ -161,6 +163,8 @@ struct ShortcutRecorder: NSViewRepresentable {
             NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
             self.monitor = nil
             candidate = nil
+            chord = []
+            chordAborted = false
             fnHeld = false
             issue = nil
             updateLabel()
@@ -173,10 +177,14 @@ struct ShortcutRecorder: NSViewRepresentable {
         private func record(_ event: NSEvent) {
             let flags = CGEventFlags(rawValue: UInt64(event.modifierFlags.rawValue))
             let key = event.keyCode
+            let active = flags.intersection(Shortcut.mask.union(.maskSecondaryFn))
+            let maskActive = flags.intersection(Shortcut.mask)
             if event.type == .keyDown {
                 candidate = nil
+                chord = []
+                chordAborted = !active.isEmpty
                 guard !event.isARepeat else { return }
-                if key == 53 && flags.intersection(Shortcut.mask).isEmpty {
+                if key == 53 && maskActive.isEmpty {
                     stop()
                     return
                 }
@@ -187,18 +195,49 @@ struct ShortcutRecorder: NSViewRepresentable {
                 }
                 commit(Shortcut(key, flags))
             } else if let modifier = Shortcut(key).standalone {
-                let active = flags.intersection(Shortcut.mask.union(.maskSecondaryFn))
-                if modifier == .maskSecondaryFn { fnHeld = active.contains(modifier) }
-                if active.contains(modifier) {
-                    candidate = active == modifier ? key : nil
-                } else if candidate == key && active.isEmpty {
+                fnHeld = active.contains(.maskSecondaryFn)
+                if fnHeld && !maskActive.isEmpty {
                     candidate = nil
-                    commit(Shortcut(key))
-                } else {
+                    chord = []
+                    chordAborted = true
+                    issue = .fnOnly
+                    updateLabel()
+                    return
+                }
+                if active.contains(modifier) {
+                    guard !chordAborted else { return }
+                    if active == modifier && chord.isEmpty {
+                        candidate = key
+                        chord = maskActive
+                    } else if !fnHeld && !maskActive.isEmpty {
+                        candidate = nil
+                        chord.formUnion(maskActive)
+                    } else {
+                        candidate = nil
+                        chord = []
+                        chordAborted = true
+                    }
+                } else if active.isEmpty {
+                    let single = candidate
+                    let combined = chord
+                    let aborted = chordAborted
+                    candidate = nil
+                    chord = []
+                    chordAborted = false
+                    guard !aborted else { return }
+                    if let single, single == key {
+                        commit(Shortcut(single))
+                    } else {
+                        let combo = Shortcut.modifierChord(combined)
+                        if combo.valid { commit(combo) }
+                    }
+                } else if candidate == key {
                     candidate = nil
                 }
             } else {
                 candidate = nil
+                chord = []
+                chordAborted = !active.isEmpty
             }
         }
 

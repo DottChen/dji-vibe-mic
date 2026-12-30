@@ -4,6 +4,7 @@ public struct Shortcut: Codable, Hashable, Sendable {
     public let key: CGKeyCode
     public let modifiers: UInt64
 
+    public static let modifierChordKey: CGKeyCode = .max
     public static let mask: CGEventFlags = [.maskControl, .maskAlternate, .maskShift, .maskCommand]
     public static let modifierKeys: [(CGKeyCode, CGEventFlags)] = [
         (59, .maskControl), (58, .maskAlternate), (56, .maskShift), (55, .maskCommand),
@@ -15,7 +16,12 @@ public struct Shortcut: Codable, Hashable, Sendable {
         modifiers = flags.intersection(Self.mask).rawValue
     }
 
+    public static func modifierChord(_ flags: CGEventFlags) -> Shortcut {
+        Shortcut(modifierChordKey, flags)
+    }
+
     public var flags: CGEventFlags { CGEventFlags(rawValue: modifiers) }
+    public var isModifierChord: Bool { key == Self.modifierChordKey }
     public var standalone: CGEventFlags? { Self.modifierKeys.first { $0.0 == key }?.1 }
 
     public static func standard(_ gesture: TapAction) -> Shortcut {
@@ -27,7 +33,11 @@ public struct Shortcut: Codable, Hashable, Sendable {
     }
 
     public var valid: Bool {
-        guard key < 128, key != 57, flags.isSubset(of: Self.mask) else { return false }
+        guard flags.isSubset(of: Self.mask) else { return false }
+        if isModifierChord {
+            return Self.modifierKeys.prefix(4).filter { flags.contains($0.1) }.count >= 2
+        }
+        guard key < 128, key != 57 else { return false }
         if standalone != nil { return flags.isEmpty }
         // Literal characters must not leak into the editor by a stray unmodified tap.
         let special: Set<UInt16> = [
@@ -61,8 +71,10 @@ public struct Shortcut: Codable, Hashable, Sendable {
             pressed.insert(flag)
             result.append(Stroke(key: code, pressed: true, flags: pressed, modifier: true))
         }
-        result.append(Stroke(key: key, pressed: true, flags: flags, modifier: false))
-        result.append(Stroke(key: key, pressed: false, flags: flags, modifier: false))
+        if !isModifierChord {
+            result.append(Stroke(key: key, pressed: true, flags: flags, modifier: false))
+            result.append(Stroke(key: key, pressed: false, flags: flags, modifier: false))
+        }
         for (code, flag) in chord.reversed() {
             pressed.remove(flag)
             result.append(Stroke(key: code, pressed: false, flags: pressed, modifier: true))
