@@ -62,10 +62,11 @@ Switch between **中文** and **English** at the top right. The menu bar changes
 
 [Download Vibe Mic 3 v0.2.0](https://github.com/JosssphZhou/dji-vibe-mic/releases/download/mic3-v0.2.0/Vibe-Mic-3-0.2.0-macOS-arm64-notarized.zip) for Apple silicon running macOS 26 or later. Unzip the archive and drag **Vibe Mic 3.app** into Applications. The prerelease is signed with Developer ID and notarized by Apple.
 
-1. Connect one DJI Mic 3 receiver (`2ca3:4015`) by USB and pair one transmitter. The app starts paused and stays paused while dji-vibe-mic or Mic3 Power is running.
+1. Connect one DJI Mic 3 receiver (`2ca3:4015`) by USB and pair one transmitter. The app starts paused by default and stays paused while dji-vibe-mic or Mic3 Power is running.
 2. For Fn alone, turn off both power mappings. To use power gestures, enable both button controls on the receiver and disable loop recording, automatic recording at power-on and low-battery recording. Check free space. The app leaves these settings and vibration unchanged.
 3. Click **Allow access**. Accessibility lets the app check focus and send shortcuts. Input Monitoring lets it read the link button. Click the status under the app name to check permissions or retry.
 4. Click **Start listening**. Wait for **Connected and listening**, then test in a blank document. Return can send a chat message. Use **Pause** before recording audio.
+5. Optional: in the menu bar menu, turn on **Open at Login** and **Start Listening on Launch**. A login launch stays in the menu bar without opening the window. Auto-start needs both permissions already granted and never prompts.
 
 Click the reset arrow next to **Shortcuts** to restore all three shortcuts and turn their switches on. Duplicate bindings are rejected, even for disabled rows. Disabling a power mapping leaves that gesture's native mic behavior in place.
 

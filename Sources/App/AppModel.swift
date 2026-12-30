@@ -14,6 +14,7 @@ final class AppModel: ObservableObject {
   @Published private(set) var trusted = false
   @Published private(set) var monitored = false
   @Published private(set) var language: AppLanguage
+  @Published private(set) var listensOnLaunch: Bool
   @Published private(set) var lastTrigger: TapAction?
   @Published private(set) var triggerCount: UInt = 0
   @Published private(set) var hardwarePressed: TapAction?
@@ -25,6 +26,7 @@ final class AppModel: ObservableObject {
   var lastEvent: String { event.text(in: language) }
   var receiverConnected: Bool { receiverState == .connected }
   var powerConnected: Bool { powerState == .connected }
+  static let listensOnLaunchKey = "listensOnLaunch"
   let preview: Bool
   private let defaults: UserDefaults?
   private var sleeping = false
@@ -49,6 +51,7 @@ final class AppModel: ObservableObject {
     language = storage?.string(forKey: AppLanguage.defaultsKey)
       .flatMap(AppLanguage.init(rawValue:)) ?? .preferred()
     bindings = storage.map(Bindings.load(from:)) ?? Bindings()
+    listensOnLaunch = storage?.bool(forKey: Self.listensOnLaunchKey) ?? false
     if preview {
       receiverState = .preview
       powerState = .preview
@@ -60,6 +63,18 @@ final class AppModel: ObservableObject {
   func setLanguage(_ value: AppLanguage) {
     language = value
     defaults?.set(value.rawValue, forKey: AppLanguage.defaultsKey)
+  }
+
+  func setListensOnLaunch(_ value: Bool) {
+    listensOnLaunch = value
+    defaults?.set(value, forKey: Self.listensOnLaunchKey)
+  }
+
+  /// Called once per launch. Never prompts: missing access or a conflict leaves listening paused.
+  func startOnLaunch() {
+    refresh()
+    guard listensOnLaunch, !running, !conflict, permitted, anyPower || needsHID else { return }
+    toggle()
   }
 
   var needsHID: Bool { bindings.enabled(.dictate) }

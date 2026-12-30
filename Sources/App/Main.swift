@@ -29,7 +29,15 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
     app.run()
   }
 
+  /// Only valid while the launch Apple event is being handled.
+  private static var launchedAtLogin: Bool {
+    guard let event = NSAppleEventManager.shared().currentAppleEvent else { return false }
+    return event.eventID == kAEOpenApplication
+      && event.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem
+  }
+
   func applicationDidFinishLaunching(_ notification: Notification) {
+    let atLogin = Self.launchedAtLogin
     guard preview || instance.acquire() else {
       instance.activateOwner()
       NSApp.terminate(nil)
@@ -48,7 +56,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
       }
     }
     updateIcon()
-    show()
+    if !atLogin { show() }
     guard !preview else { return }
     let center = NSWorkspace.shared.notificationCenter
     for event in [
@@ -65,6 +73,8 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
         MenuApp.delegate.updateIcon()
       }
     }
+    model.startOnLaunch()
+    updateIcon()
   }
 
   @objc private func workspaceChanged(_ note: Notification) {
@@ -125,6 +135,22 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
         model.running ? lang.text("暂停监听", "Pause") : lang.text("开始监听", "Start listening"),
         #selector(toggle))
     }
+    if !preview {
+      menu.addItem(.separator())
+      let login = LoginItem.status
+      row(
+        login == .requiresApproval
+          ? lang.text("登录时自动启动（需在系统设置中允许）", "Open at Login (allow in System Settings)")
+          : lang.text("登录时自动启动", "Open at Login"),
+        #selector(toggleLoginItem))
+      menu.items.last?.state =
+        login == .enabled ? .on : login == .requiresApproval ? .mixed : .off
+      row(
+        lang.text("启动后自动开始监听", "Start Listening on Launch"),
+        #selector(toggleListensOnLaunch))
+      menu.items.last?.state = model.listensOnLaunch ? .on : .off
+      menu.addItem(.separator())
+    }
     row(lang.text("退出 Vibe Mic 3", "Quit Vibe Mic 3"), #selector(quit), key: "q")
   }
 
@@ -139,6 +165,20 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
   @objc private func toggle() {
     model.toggle()
     updateIcon()
+  }
+  @objc private func toggleListensOnLaunch() {
+    model.setListensOnLaunch(!model.listensOnLaunch)
+  }
+  @objc private func toggleLoginItem() {
+    do { try LoginItem.toggle() } catch {
+      let lang = model.language
+      let alert = NSAlert()
+      alert.messageText = lang.text("无法更改登录时启动", "Unable to Change Open at Login")
+      alert.informativeText = error.localizedDescription
+      alert.addButton(withTitle: lang.text("好的", "OK"))
+      NSApp.activate(ignoringOtherApps: true)
+      alert.runModal()
+    }
   }
   @objc private func checkForUpdates() {
     updater.check(model: model) { [weak self] done in

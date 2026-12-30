@@ -33,6 +33,10 @@ extension MenuApp {
     let preferred = AppLanguage.preferred()
     let saved: AppLanguage = preferred == .chinese ? .english : .chinese
     let model = AppModel(defaults: defaults)
+    precondition(!model.listensOnLaunch)
+    model.startOnLaunch()
+    precondition(!model.running)
+    model.setListensOnLaunch(true)
     precondition(!model.running && model.language == preferred)
     let space = Shortcut(49)
     precondition(model.assign(space, to: .dictate))
@@ -43,6 +47,8 @@ extension MenuApp {
     let reopened = AppModel(defaults: defaults)
     precondition(!reopened.running && reopened.language == saved && reopened.bindings == bindings)
 
+    precondition(reopened.listensOnLaunch)
+
     let stored = defaults.persistentDomain(forName: suite)! as NSDictionary
     func checkIsolation() {
       precondition(stored.isEqual(to: defaults.persistentDomain(forName: suite)!))
@@ -51,6 +57,10 @@ extension MenuApp {
     precondition(preview.language == preferred && preview.bindings == Bindings())
     precondition(!preview.receiverConnected && !preview.powerConnected)
     precondition(preview.triggerCount == 0 && preview.lastTrigger == nil)
+    precondition(!preview.listensOnLaunch)
+    preview.setListensOnLaunch(true)
+    preview.startOnLaunch()
+    precondition(!preview.running)
     precondition(preview.assign(space, to: .dictate))
     preview.setEnabled(false, for: .send)
     preview.didSend(.dictate, key: space)
@@ -85,6 +95,11 @@ extension MenuApp {
     precondition(!reopened.running && reopened.language == saved && reopened.bindings == Bindings())
     precondition(defaults.string(forKey: AppLanguage.defaultsKey) == saved.rawValue)
     precondition(Bindings.load(from: defaults) == Bindings())
+    precondition(reopened.listensOnLaunch)
+    // With every button off, launch must stay paused even when the preference is on.
+    for action in TapAction.allCases { reopened.setEnabled(false, for: action) }
+    reopened.startOnLaunch()
+    precondition(!reopened.running)
     print("PASS language preference, preview isolation, live status, shortcut labels and reset")
   }
 }
