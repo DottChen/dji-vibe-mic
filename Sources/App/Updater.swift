@@ -251,6 +251,9 @@ final class Updater {
               workDir: prepared.workDir
             )
             NSApp.terminate(nil)
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(300)) {
+              Darwin.exit(0)
+            }
           } catch {
             try? FileManager.default.removeItem(at: prepared.workDir)
             self.hideProgress()

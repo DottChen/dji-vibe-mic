@@ -16,6 +16,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
   private var sessionInactive = false
   private var asleep = false
   private var closing = false
+  private var readyToTerminate = false
 
   static func main() {
     if CommandLine.arguments.contains("--self-test") {
@@ -143,7 +144,10 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
     updater.check(model: model) { [weak self] done in
       guard let self else { return }
       self.closing = true
-      self.model.shutdown(done)
+      self.model.shutdown {
+        self.readyToTerminate = true
+        done()
+      }
     }
   }
   @objc private func quit() { NSApp.terminate(nil) }
@@ -250,9 +254,13 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
   }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    if readyToTerminate { return .terminateNow }
     if closing { return .terminateLater }
     closing = true
-    model.shutdown { NSApp.reply(toApplicationShouldTerminate: true) }
+    model.shutdown {
+      self.readyToTerminate = true
+      NSApp.reply(toApplicationShouldTerminate: true)
+    }
     return .terminateLater
   }
 }

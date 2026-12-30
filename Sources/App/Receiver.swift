@@ -182,7 +182,7 @@ final class Receiver {
 
     private func handle(_ value: IOHIDValue) {
         let element = IOHIDValueGetElement(value)
-        guard let source, let port, IOHIDElementGetDevice(element) == source else { return }
+        guard let source, IOHIDElementGetDevice(element) == source else { return }
         let page = IOHIDElementGetUsagePage(element)
         let usage = IOHIDElementGetUsage(element)
         let pressed = IOHIDValueGetIntegerValue(value) != 0
