@@ -102,11 +102,15 @@ extension MenuApp {
       ctrlOptEvents.map { $0.flags.intersection(Shortcut.mask) } == [
         .maskControl, [.maskControl, .maskAlternate], .maskControl, [],
       ])
+    precondition(ctrlOptEvents[0].flags.rawValue & 0x0021 == 0x0001)
+    precondition(ctrlOptEvents[1].flags.rawValue & 0x0021 == 0x0021)
+    precondition(ctrlOptEvents[2].flags.rawValue & 0x0021 == 0x0001)
+    precondition(ctrlOptEvents[3].flags.isEmpty)
     var chordEmitted: [CGEventType] = []
     var chordScheduled: (() -> Void)?
     Focus.post(ctrlOptEvents, for: ctrlOpt, emit: { chordEmitted.append($0.type) }) {
       delay, release in
-      precondition(delay == 24)
+      precondition(delay == 45)
       chordScheduled = release
     }
     precondition(chordEmitted == [.flagsChanged, .flagsChanged])

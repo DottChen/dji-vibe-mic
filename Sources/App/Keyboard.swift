@@ -183,17 +183,23 @@ struct Focus {
     -> Focus?
   {
     let started = uptimeMS()
+    let isGlobal = forFn || forModifierChord
     guard allowed, !IsSecureEventInputEnabled(),
       let app = NSWorkspace.shared.frontmostApplication,
       app.processIdentifier != getpid(), !app.isTerminated
     else {
-      if forFn { mic3Log.notice("Fn blocked: access or unavailable target") }
+      if isGlobal {
+        let selfFocused = NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid()
+        mic3Log.notice(
+          "Global shortcut blocked: allowed=\(allowed,privacy:.public) secure=\(IsSecureEventInputEnabled(),privacy:.public) selfFocused=\(selfFocused,privacy:.public)"
+        )
+      }
       return nil
     }
     let combined = CGEventSource.flagsState(.combinedSessionState)
     let hardware = CGEventSource.flagsState(.hidSystemState)
     let ordinary = modifiersPermit(
-      combined, standaloneFn: forFn && CGPreflightPostEventAccess(),
+      combined, standaloneFn: isGlobal && CGPreflightPostEventAccess(),
       hardware: hardware,
       age: { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) })
     // Dictation may also leave CGEventSource.keyState(.hidSystemState, 55) set.
@@ -219,13 +225,13 @@ struct Focus {
           CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0)
         })
     {
-      if forFn { mic3Log.notice("Fn blocked: concurrent input") }
+      if isGlobal { mic3Log.notice("Global shortcut blocked: concurrent input") }
       return nil
     }
-    // A global Fn tap has no text target. Only skip querying the editor
-    // when macOS specifically authorizes event posting. Keep all other
+    // A global Fn or modifier-chord tap has no text target. Only skip querying
+    // the editor when macOS specifically authorizes event posting. Keep all other
     // shortcuts on the original window + focused-element checks.
-    if (forFn || forModifierChord) && CGPreflightPostEventAccess() {
+    if isGlobal && CGPreflightPostEventAccess() {
       return Focus(pid: app.processIdentifier, window: nil, element: nil, inputStamp: stamp)
     }
     let target = AXUIElementCreateApplication(app.processIdentifier)
@@ -269,6 +275,18 @@ struct Focus {
     return Focus(pid: app.processIdentifier, window: window, element: element, inputStamp: stamp)
   }
 
+  /// Attach standard left-side hardware modifier masks (from IOLLEvent.h) for
+  /// pure modifier chords so global hotkey listeners that inspect left/right
+  /// side bits (e.g. Left Control + Left Option) match reliably.
+  private static func deviceSideBits(for flags: CGEventFlags) -> UInt64 {
+    var bits: UInt64 = 0
+    if flags.contains(.maskControl) { bits |= 0x0001 }    // NX_DEVICELCTLKEYMASK
+    if flags.contains(.maskShift) { bits |= 0x0002 }      // NX_DEVICELSHIFTKEYMASK
+    if flags.contains(.maskCommand) { bits |= 0x0008 }    // NX_DEVICELCMDKEYMASK
+    if flags.contains(.maskAlternate) { bits |= 0x0020 }  // NX_DEVICELALTKEYMASK
+    return bits
+  }
+
   /// Construct the entire chord before posting anything, including releases.
   static func events(for shortcut: Shortcut, isolate: Bool = false) -> [CGEvent] {
     let state: CGEventSourceStateID =
@@ -282,14 +300,18 @@ struct Focus {
           keyDown: step.pressed)
       else { return [] }
       if step.modifier { event.type = .flagsChanged }
-      event.flags = step.flags
+      if shortcut.isModifierChord && !step.flags.isEmpty {
+        event.flags = CGEventFlags(rawValue: step.flags.rawValue | deviceSideBits(for: step.flags))
+      } else {
+        event.flags = step.flags
+      }
       sequence.append(event)
     }
     return sequence
   }
 
   // Enqueue the release independently of gesture cancellation. The next
-  // gesture cannot start a new send during the 24 ms pulse.
+  // gesture cannot start a new send during the pulse.
   static func post(
     _ sequence: [CGEvent], for shortcut: Shortcut,
     emit: @escaping (CGEvent) -> Void,
@@ -304,8 +326,9 @@ struct Focus {
     let split = sequence.count / 2
     let press = sequence[..<split]
     let release = sequence[split...]
+    let holdMS = shortcut.isModifierChord ? 45 : 24
     press.forEach(emit)
-    later(24) { release.forEach(emit) }
+    later(holdMS) { release.forEach(emit) }
   }
 
   func send(_ shortcut: Shortcut) -> Bool {

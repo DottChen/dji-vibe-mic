@@ -247,7 +247,11 @@ final class AppModel: ObservableObject {
       event = .inputChanged
       return
     }
-    if key == Shortcut(63) || key.isModifierChord { nextSend = uptimeMS() + 25 }
+    if key == Shortcut(63) {
+      nextSend = uptimeMS() + 25
+    } else if key.isModifierChord {
+      nextSend = uptimeMS() + 50
+    }
     didSend(action, key: key)
   }
 
