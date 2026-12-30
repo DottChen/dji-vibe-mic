@@ -184,9 +184,9 @@ struct Focus {
   {
     let started = uptimeMS()
     let isGlobal = forFn || forModifierChord
-    guard allowed, !IsSecureEventInputEnabled(),
-      let app = NSWorkspace.shared.frontmostApplication,
-      app.processIdentifier != getpid(), !app.isTerminated
+    let app = NSWorkspace.shared.frontmostApplication
+    let allowedFrontmost = app.map { !$0.isTerminated && (isGlobal || $0.processIdentifier != getpid()) } ?? false
+    guard allowed, !IsSecureEventInputEnabled(), let app, allowedFrontmost
     else {
       if isGlobal {
         let selfFocused = NSWorkspace.shared.frontmostApplication?.processIdentifier == getpid()
@@ -290,7 +290,8 @@ struct Focus {
   /// Construct the entire chord before posting anything, including releases.
   static func events(for shortcut: Shortcut, isolate: Bool = false) -> [CGEvent] {
     let state: CGEventSourceStateID =
-      shortcut == Shortcut(63) && !isolate ? .combinedSessionState : .privateState
+      (shortcut == Shortcut(63) || shortcut.isModifierChord) && !isolate
+      ? .combinedSessionState : .privateState
     guard let source = CGEventSource(stateID: state) else { return [] }
     var sequence: [CGEvent] = []
     for step in shortcut.strokes {
@@ -342,10 +343,10 @@ struct Focus {
       inputStamp == end.inputStamp
     else { return false }
     let isolate =
-      globalFn && shortcut == Shortcut(63)
+      globalFn && (shortcut == Shortcut(63) || shortcut.isModifierChord)
       && !CGEventSource.flagsState(.combinedSessionState).intersection(Shortcut.mask).isEmpty
     let sequence = Self.events(for: shortcut, isolate: isolate)
-    if isolate { mic3Log.notice("Isolated standalone Fn") }
+    if isolate { mic3Log.notice("Isolated global modifier pulse") }
     guard !sequence.isEmpty, Self.activity() == inputStamp,
       NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
       !IsSecureEventInputEnabled(), uptimeMS() - started < (shortcut == Shortcut(36) ? 210 : 100)

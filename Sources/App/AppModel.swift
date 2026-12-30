@@ -16,6 +16,7 @@ final class AppModel: ObservableObject {
   @Published private(set) var language: AppLanguage
   @Published private(set) var lastTrigger: TapAction?
   @Published private(set) var triggerCount: UInt = 0
+  @Published private(set) var hardwarePressed: TapAction?
   @Published private(set) var receiverState: DeviceStatus = .idle
   @Published private(set) var powerState: DeviceStatus = .idle
   @Published private var event: LastEvent = .none
@@ -34,7 +35,8 @@ final class AppModel: ObservableObject {
   private let loop = PowerLoop()
   private lazy var hid = Receiver(
     status: { [weak self] in self?.receiverState = $0 },
-    tap: { [weak self] in self?.pair() })
+    tap: { [weak self] in self?.pair() },
+    press: { [weak self] down in self?.hardwarePressed = down ? .dictate : nil })
   static let previousIDs: Set<String> = [
     "local.dji-vibe-mic", "local.dji-vibe-mic.power", "local.dji-vibe-mic.preview",
   ]
@@ -203,6 +205,7 @@ final class AppModel: ObservableObject {
   private func reconnect() {
     guard !preview else { return }
     pending = nil
+    hardwarePressed = nil
     loop.stop()
     hid.stop()
     guard active else {
@@ -267,11 +270,15 @@ final class AppModel: ObservableObject {
   }
 
   func capture(_ action: TapAction, at stamp: Int) {
+    hardwarePressed = action
     pending = target(action, at: stamp).map { (action, $0) }
   }
 
   func finish(_ action: TapAction, at stamp: Int, result: Int32) {
-    defer { pending = nil }
+    defer {
+      pending = nil
+      if hardwarePressed == action { hardwarePressed = nil }
+    }
     guard
       PowerDecision.mayPost(result: result, elapsed: uptimeMS() - stamp, active: active && !inMenu)
     else {

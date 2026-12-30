@@ -5,6 +5,7 @@ import SwiftUI
 /// Visual feedback only. It has no reference to USB, the keyboard or AppModel.
 final class ButtonPreview: ObservableObject {
   @Published var hover: TapAction?
+  @Published var livePressed: TapAction?
   @Published private(set) var pressed: TapAction?
   @Published private(set) var demonstrating = false
   @Published var yaw: Float = MicPose().yaw
@@ -12,7 +13,7 @@ final class ButtonPreview: ObservableObject {
   private var task: Task<Void, Never>?
   private var rotation: Task<Void, Never>?
 
-  var highlight: TapAction? { pressed ?? (demonstrating ? nil : hover) }
+  var highlight: TapAction? { livePressed ?? pressed ?? (demonstrating ? nil : hover) }
   var atHome: Bool { yaw == MicPose().yaw && pitch == MicPose().pitch }
 
   func home() {
@@ -82,7 +83,7 @@ final class ButtonPreview: ObservableObject {
   }
 
   func pose(connected: Bool, moving: Bool, reduced: Bool) -> MicPose {
-    let travel: Float = pressed == nil || reduced ? 0.48 : 1
+    let travel: Float = (livePressed == nil && pressed == nil) || reduced ? 0.48 : 1
     var pose = MicPose(yaw: yaw, pitch: pitch)
     pose.connected = connected ? 1 : 0
     pose.samples = moving ? 1 : 2

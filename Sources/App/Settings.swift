@@ -39,6 +39,9 @@ struct SettingsView: View {
     .foregroundStyle(Studio.white)
     .preferredColorScheme(.dark)
     .environment(\.colorScheme, .dark)
+    .onChange(of: model.hardwarePressed) {
+      feedback.livePressed = model.hardwarePressed
+    }
     .onChange(of: model.triggerCount) {
       guard let action = model.lastTrigger else { return }
       feedback.play([action], reduced: reduced)
@@ -46,6 +49,7 @@ struct SettingsView: View {
     .onChange(of: model.bindings) { feedback.stop() }
     .onChange(of: model.recording) { feedback.stop() }
     .onDisappear {
+      feedback.livePressed = nil
       feedback.stop()
       feedback.interruptRotation()
     }
@@ -60,7 +64,8 @@ struct SettingsView: View {
           Studio.ink,
         ], center: UnitPoint(x: 0.45, y: 0.54), startRadius: 0, endRadius: 300)
       TransmitterView(
-        feedback: feedback, language: lang, connected: model.powerConnected)
+        feedback: feedback, language: lang,
+        connected: model.receiverConnected || model.powerConnected)
       VStack(alignment: .leading, spacing: 4) {
         Text(verbatim: "Vibe Mic 3").font(.system(size: 26, weight: .semibold))
           .frame(height: 30)
