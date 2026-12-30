@@ -32,6 +32,7 @@ final class AppModel: ObservableObject {
   private var inMenu = false
   private var pending: (TapAction, Focus)?
   private var nextSend = 0
+  private var activityToken: NSObjectProtocol?
   private let loop = PowerLoop()
   private lazy var hid = Receiver(
     status: { [weak self] in self?.receiverState = $0 },
@@ -209,10 +210,20 @@ final class AppModel: ObservableObject {
     loop.stop()
     hid.stop()
     guard active else {
+      if let token = activityToken {
+        ProcessInfo.processInfo.endActivity(token)
+        activityToken = nil
+      }
       let reason: DeviceStatus = conflict ? .conflict : recording ? .recordingShortcut : .paused
       receiverState = reason
       powerState = reason
       return
+    }
+    if activityToken == nil {
+      activityToken = ProcessInfo.processInfo.beginActivity(
+        options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+        reason: "Listening to DJI Mic 3 buttons"
+      )
     }
     receiverState = needsHID ? .waitingForReceiver : .disabled
     powerState = anyPower ? .waitingForTransmitter : .disabled
@@ -221,6 +232,7 @@ final class AppModel: ObservableObject {
   }
 
   func updatePower(_ status: Int32) {
+    mic3Log.notice("Power bridge status: \(status,privacy:.public)")
     switch Int(status) {
     case Ready: powerState = .connected
     case Busy: powerState = .recording

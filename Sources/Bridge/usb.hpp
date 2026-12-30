@@ -13,6 +13,11 @@ struct Receiver {
     libusb_device_handle* h=nullptr;
     bool claimed=false, active=false;
     void require(bool ok,const char* msg) { if(!ok)throw std::runtime_error(msg); }
+    static libusb_context* sharedContext() {
+        static libusb_context* shared=nullptr;
+        if(!shared&&libusb_init(&shared)!=0)shared=nullptr;
+        return shared;
+    }
     Receiver() = default;
     Receiver(const Receiver&) = delete;
     Receiver& operator=(const Receiver&) = delete;
@@ -35,7 +40,8 @@ struct Receiver {
         if(!selected)selected=libusb_ref_device(found);
     }
     void open() {
-        require(libusb_init(&context)==0,"USB init failed");
+        context=sharedContext();
+        require(context!=nullptr,"USB init failed");
         verifyUnique();
         libusb_config_descriptor* cfg=nullptr;
         require(!libusb_get_active_config_descriptor(selected,&cfg),"USB descriptor missing");
@@ -66,7 +72,6 @@ struct Receiver {
         if(claimed)libusb_release_interface(h,4);
         if(h)libusb_close(h);
         if(selected)libusb_unref_device(selected);
-        if(context)libusb_exit(context);
     }
     void send(std::array<uint8_t,22> packet,unsigned timeout) {
         int sent=0;
