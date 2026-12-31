@@ -22,6 +22,7 @@ Examples:
 Optional environment variables:
   SIGN_IDENTITY   Codesigning identity (auto-detects single Developer ID Application cert if unset)
   NOTARY_PROFILE  Keychain profile from `xcrun notarytool store-credentials` to notarize & staple
+  NOTARY_KEYCHAIN Optional keychain path holding NOTARY_PROFILE (used by CI temporary keychains)
   GITHUB_REPO     GitHub repo for --publish (default: DottChen/dji-vibe-mic)
 EOF
             exit 0
@@ -89,9 +90,14 @@ dmg_path="$release_dir/$dmg_name"
 rm -f "$zip_path" "$dmg_path"
 ditto -c -k --keepParent --norsrc --noextattr "$app" "$zip_path"
 
+notary_args=()
 if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+    notary_args=(--keychain-profile "$NOTARY_PROFILE")
+    if [[ -n "${NOTARY_KEYCHAIN:-}" ]]; then
+        notary_args+=(--keychain "$NOTARY_KEYCHAIN")
+    fi
     printf 'Submitting %s for Apple notarization (profile: %s)...\n' "$zip_name" "$NOTARY_PROFILE"
-    xcrun notarytool submit "$zip_path" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun notarytool submit "$zip_path" "${notary_args[@]}" --wait
     xcrun stapler staple "$app"
     xcrun stapler validate "$app"
     rm -f "$zip_path"
@@ -105,8 +111,9 @@ ln -s /Applications "$stage/Applications"
 hdiutil create -volname "VibeMic" -srcfolder "$stage" -ov -format UDZO "$dmg_path" >/dev/null
 codesign --force --sign "$SIGN_IDENTITY" --timestamp "$dmg_path"
 if [[ -n "${NOTARY_PROFILE:-}" ]]; then
-    xcrun notarytool submit "$dmg_path" --keychain-profile "$NOTARY_PROFILE" --wait
+    xcrun notarytool submit "$dmg_path" "${notary_args[@]}" --wait
     xcrun stapler staple "$dmg_path"
+    xcrun stapler validate "$dmg_path"
 fi
 hdiutil verify "$dmg_path" >/dev/null
 
@@ -137,14 +144,22 @@ PY
 printf 'Artifacts ready:\n  %s\n  %s\n  %s\n' "$zip_path" "$dmg_path" "$manifest_path"
 
 if [[ "$PUBLISH" == true ]]; then
-    if ! command -v gh >/dev/null 2>&1; then
+    gh_bin="${GH_BIN:-}"
+    if [[ -z "$gh_bin" ]]; then
+        if [[ -x /opt/homebrew/bin/gh ]]; then
+            gh_bin=/opt/homebrew/bin/gh
+        else
+            gh_bin=$(command -v gh || true)
+        fi
+    fi
+    if [[ -z "$gh_bin" ]]; then
         echo "GitHub CLI (gh) is required for --publish." >&2
         exit 1
     fi
-    if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
-        gh release upload "$tag" "$zip_path" "$dmg_path" "$manifest_path" --repo "$REPO" --clobber
+    if "$gh_bin" release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
+        "$gh_bin" release upload "$tag" "$zip_path" "$dmg_path" "$manifest_path" --repo "$REPO" --clobber
     else
-        gh release create "$tag" "$zip_path" "$dmg_path" "$manifest_path" \
+        "$gh_bin" release create "$tag" "$zip_path" "$dmg_path" "$manifest_path" \
             --repo "$REPO" \
             --title "VibeMic ${tag}" \
             --generate-notes

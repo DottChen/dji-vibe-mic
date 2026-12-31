@@ -1,7 +1,12 @@
 name: Release
 
-# Run by hand from main after bumping the version in Resources/Info.plist.
+# Automatically builds, signs, notarizes, and publishes a GitHub Release
+# whenever a push to main bumps CFBundleShortVersionString in Resources/Info.plist
+# to an unreleased version. Also supports manual runs via workflow_dispatch.
 on:
+  push:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -12,31 +17,65 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  check:
     if: github.ref == 'refs/heads/main'
-    runs-on: macos-26
-    timeout-minutes: 25
-    env:
-      KEYCHAIN_PASSWORD: ci-keychain-password-${{ github.run_id }}-${{ github.run_attempt }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_release: ${{ steps.version.outputs.should_release }}
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Read release version
+      - name: Check release version
         id: version
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist)
+          version=$(python3 -c 'import plistlib; print(plistlib.load(open("Resources/Info.plist", "rb"))["CFBundleShortVersionString"])')
           tag="v$version"
-          if gh release view "$tag" >/dev/null 2>&1 || [[ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]]; then
-            echo "::error::$tag already exists. Bump the version in Resources/Info.plist first." >&2
-            exit 1
-          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          printf 'Release version: %s\n' "$version"
+
+          if gh release view "$tag" >/dev/null 2>&1 || [[ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]]; then
+            if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+              echo "::error::$tag already exists. Bump the version in Resources/Info.plist first." >&2
+              exit 1
+            fi
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            printf 'Skipping release: %s already exists.\n' "$tag"
+            exit 0
+          fi
+
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          printf 'New release version detected: %s (%s)\n' "$version" "$tag"
+
+  release:
+    needs: check
+    if: needs.check.outputs.should_release == 'true'
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      KEYCHAIN_PASSWORD: ci-keychain-password-${{ github.run_id }}-${{ github.run_attempt }}
+      VERSION: ${{ needs.check.outputs.version }}
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Confirm version is still unreleased
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1 || [[ -n "$(git ls-remote --tags origin "refs/tags/$TAG")" ]]; then
+            echo "::error::$TAG already exists. Aborting to avoid overwriting an existing release." >&2
+            exit 1
+          fi
+          printf 'Releasing %s (%s)\n' "$VERSION" "$TAG"
 
       - name: Verify signing secrets
         env:
@@ -89,24 +128,29 @@ jobs:
               --apple-id "$NOTARY_APPLE_ID" \
               --team-id "$NOTARY_TEAM_ID" \
               --password "$NOTARY_PASSWORD" \
-              --keychain "$KEYCHAIN_PATH"
+              --keychain "$KEYCHAIN_PATH" \
+              --validate
             echo "profile=ci-notary" >> "$GITHUB_OUTPUT"
+            echo "Apple notarization enabled (profile: ci-notary)"
           else
             echo "profile=" >> "$GITHUB_OUTPUT"
+            echo "::warning::Apple notarization skipped (set NOTARY_APPLE_ID, NOTARY_TEAM_ID, and NOTARY_PASSWORD secrets to enable)."
           fi
 
-      - name: Test, build, sign and package
+      - name: Test, build, sign, notarize, and package
         env:
           NOTARY_PROFILE: ${{ steps.notary.outputs.profile }}
+          NOTARY_KEYCHAIN: ${{ env.KEYCHAIN_PATH }}
         run: |
           set -euo pipefail
           ./release.sh
+          if [[ -n "$NOTARY_PROFILE" ]]; then
+            spctl -a -vvv -t exec .build/VibeMic.app
+          fi
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.version.outputs.tag }}
-          VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
           arch=$(uname -m)
