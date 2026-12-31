@@ -1,1 +1,4 @@
-"NSAccessibilityUsageDescription" = "Vibe Mic 3 checks keyboard focus and sends shortcuts when you press a microphone button.";
+"NSAccessibilityUsageDescription" = "VibeMic checks keyboard focus and sends shortcuts when you press a microphone button.";
+"NSMicrophoneUsageDescription" = "VibeMic records voice-only daily audio from DJI Wireless Mic Rx when daily recording is enabled.";
+"NSAudioCaptureUsageDescription" = "VibeMic captures human speech from system audio (such as meetings and calls) when system audio recording is enabled.";
+"NSSpeechRecognitionUsageDescription" = "VibeMic transcribes your daily voice recordings on-device into daily Markdown notes.";

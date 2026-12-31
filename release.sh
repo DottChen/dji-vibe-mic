@@ -76,13 +76,13 @@ tag="v${version}"
 
 ./test.sh
 SIGN_IDENTITY="$SIGN_IDENTITY" ./build.sh
-".build/Vibe Mic 3.app/Contents/MacOS/VibeMic3" --self-test
+".build/VibeMic.app/Contents/MacOS/VibeMic" --self-test
 
 release_dir=".build/release"
 mkdir -p "$release_dir"
-app=".build/Vibe Mic 3.app"
-zip_name="Vibe-Mic-3-${version}-macOS-${arch}.zip"
-dmg_name="Vibe-Mic-3-${version}-macOS-${arch}.dmg"
+app=".build/VibeMic.app"
+zip_name="VibeMic-${version}-macOS-${arch}.zip"
+dmg_name="VibeMic-${version}-macOS-${arch}.dmg"
 zip_path="$release_dir/$zip_name"
 dmg_path="$release_dir/$dmg_name"
 
@@ -98,11 +98,11 @@ if [[ -n "${NOTARY_PROFILE:-}" ]]; then
     ditto -c -k --keepParent --norsrc --noextattr "$app" "$zip_path"
 fi
 
-stage=$(mktemp -d "${TMPDIR:-/tmp}/VibeMic3Release.XXXXXXXX")
+stage=$(mktemp -d "${TMPDIR:-/tmp}/VibeMicRelease.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
-ditto --norsrc --noextattr "$app" "$stage/Vibe Mic 3.app"
+ditto --norsrc --noextattr "$app" "$stage/VibeMic.app"
 ln -s /Applications "$stage/Applications"
-hdiutil create -volname "Vibe Mic 3" -srcfolder "$stage" -ov -format UDZO "$dmg_path" >/dev/null
+hdiutil create -volname "VibeMic" -srcfolder "$stage" -ov -format UDZO "$dmg_path" >/dev/null
 codesign --force --sign "$SIGN_IDENTITY" --timestamp "$dmg_path"
 if [[ -n "${NOTARY_PROFILE:-}" ]]; then
     xcrun notarytool submit "$dmg_path" --keychain-profile "$NOTARY_PROFILE" --wait
@@ -120,7 +120,7 @@ out, repo, tag, zip_name, zip_size, dmg_name, dmg_size, notes = sys.argv[1:]
 base = f"https://github.com/{repo}/releases/download/{tag}"
 payload = {
     "tag_name": tag,
-    "name": f"Vibe Mic 3 {tag}",
+    "name": f"VibeMic {tag}",
     "body": notes.strip(),
     "html_url": f"https://github.com/{repo}/releases/tag/{tag}",
     "draft": False,
@@ -146,7 +146,7 @@ if [[ "$PUBLISH" == true ]]; then
     else
         gh release create "$tag" "$zip_path" "$dmg_path" "$manifest_path" \
             --repo "$REPO" \
-            --title "Vibe Mic 3 ${tag}" \
+            --title "VibeMic ${tag}" \
             --generate-notes
     fi
     printf 'Published %s to https://github.com/%s/releases/tag/%s\n' "$tag" "$REPO" "$tag"

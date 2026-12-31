@@ -30,7 +30,7 @@ extension MenuApp {
       checkPair(issue.advice(.chinese), issue.advice(.english))
     }
 
-    let suite = "VibeMic3.LanguageCheck.\(UUID().uuidString)"
+    let suite = "VibeMic.LanguageCheck.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
 

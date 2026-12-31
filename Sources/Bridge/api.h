@@ -11,10 +11,12 @@ enum {
     Interrupted=7, HardwareError=8, WrongDevice=9
 };
 typedef struct { int known, battery, charging; } MicReceiverStatus;
-typedef struct { int known, battery, charging, noise, remaining, total; } MicTransmitterStatus;
+typedef struct { int known, battery, charging, noise, remaining, total, recording; } MicTransmitterStatus;
 int connectMic(void);
 int nextPower(void);
 int restoreMic(void);
+int connectMonitor(void);
+int pollMonitor(void);
 void disconnectMic(void);
 // Last values seen by the current or most recent connection attempt. Same worker only.
 MicReceiverStatus receiverStatus(void);

@@ -7,37 +7,50 @@ import RemoteCore
 let mic3Log = Logger(subsystem: "io.github.dji-vibe-mic.mic3", category: "Mic3Button")
 
 extension Shortcut {
+  private static func sidedCap(_ spec: SidedModifiers.Spec, in language: AppLanguage) -> String {
+    if spec.bit == .fn { return "fn" }
+    let side = spec.isRight ? language.text("右", "R") : language.text("左", "L")
+    let symbol: String
+    switch spec.keyCode {
+    case 54, 55: symbol = "⌘"
+    case 56, 60: symbol = "⇧"
+    case 58, 61: symbol = "⌥"
+    default: symbol = "⌃"
+    }
+    return side + symbol
+  }
+
   func keycaps(in language: AppLanguage) -> [String] {
     if standalone != nil {
       if key == 63 { return ["fn"] }
-      let side =
-        [54, 60, 61, 62].contains(key) ? language.text("右", "Right") : language.text("左", "Left")
-      let symbol =
-        switch key {
-        case 54, 55: "⌘"
-        case 56, 60: "⇧"
-        case 58, 61: "⌥"
-        default: "⌃"
-        }
-      return [side + " " + symbol]
+      if let spec = SidedModifiers.spec(forKeyCode: key) {
+        return [Self.sidedCap(spec, in: language)]
+      }
     }
     var caps: [String] = []
-    if flags.contains(.maskControl) { caps.append("⌃") }
-    if flags.contains(.maskAlternate) { caps.append("⌥") }
-    if flags.contains(.maskShift) { caps.append("⇧") }
-    if flags.contains(.maskCommand) { caps.append("⌘") }
+    if hasExplicitSides {
+      for spec in effectiveSidedModifiers.activeSpecs {
+        caps.append(Self.sidedCap(spec, in: language))
+      }
+    } else {
+      if flags.contains(.maskControl) { caps.append("⌃") }
+      if flags.contains(.maskAlternate) { caps.append("⌥") }
+      if flags.contains(.maskShift) { caps.append("⇧") }
+      if flags.contains(.maskCommand) { caps.append("⌘") }
+      if flags.contains(.maskSecondaryFn) { caps.append("fn") }
+    }
     if isModifierChord { return caps }
     let symbols: [UInt16: String] = [
-      36: "↩", 48: "⇥", 49: language.text("空格", "Space"), 51: "⌫", 53: "Esc", 64: "F17",
-      71: language.text("清除", "Clear"),
-      76: "⌤",
-      79: "F18", 80: "F19",
-      90: "F20",
+      36: "↩", 48: "⇥", 49: language.text("空格", "Space"), 51: "⌫", 53: "Esc",
+      64: "F17", 65: "Num.", 67: "Num*", 69: "Num+", 71: language.text("清除", "Clear"),
+      75: "Num/", 76: "⌤", 78: "Num-", 79: "F18", 80: "F19", 81: "Num=",
+      82: "Num0", 83: "Num1", 84: "Num2", 85: "Num3", 86: "Num4",
+      87: "Num5", 88: "Num6", 89: "Num7", 90: "F20", 91: "Num8", 92: "Num9",
       96: "F5", 97: "F6", 98: "F7", 99: "F3", 100: "F8", 101: "F9", 103: "F11", 105: "F13",
-      106: "F16",
-      107: "F14", 109: "F10", 111: "F12", 113: "F15", 114: language.text("帮助", "Help"),
-      115: "↖", 116: "⇞", 117: "⌦",
-      118: "F4", 119: "↘", 120: "F2", 121: "⇟", 122: "F1", 123: "←", 124: "→", 125: "↓", 126: "↑",
+      106: "F16", 107: "F14", 109: "F10", 111: "F12", 113: "F15",
+      114: language.text("帮助", "Help"), 115: "↖", 116: "⇞", 117: "⌦",
+      118: "F4", 119: "↘", 120: "F2", 121: "⇟", 122: "F1",
+      123: "←", 124: "→", 125: "↓", 126: "↑",
     ]
     return caps + [symbols[key] ?? translatedKey(in: language)]
   }
@@ -178,12 +191,12 @@ struct Focus {
 
   static func current(
     since arrival: Int? = nil, forFn: Bool = false, forModifierChord: Bool = false,
-    forReturn: Bool = false
+    forGlobalKey: Bool = false, forReturn: Bool = false
   )
     -> Focus?
   {
     let started = uptimeMS()
-    let isGlobal = forFn || forModifierChord
+    let isGlobal = forFn || forModifierChord || forGlobalKey
     let app = NSWorkspace.shared.frontmostApplication
     let allowedFrontmost = app.map { !$0.isTerminated && (isGlobal || $0.processIdentifier != getpid()) } ?? false
     guard allowed, !IsSecureEventInputEnabled(), let app, allowedFrontmost
@@ -281,22 +294,11 @@ struct Focus {
       globalTrigger: false)
   }
 
-  /// Attach standard left-side hardware modifier masks (from IOLLEvent.h) for
-  /// pure modifier chords so global hotkey listeners that inspect left/right
-  /// side bits (e.g. Left Control + Left Option) match reliably.
-  private static func deviceSideBits(for flags: CGEventFlags) -> UInt64 {
-    var bits: UInt64 = 0
-    if flags.contains(.maskControl) { bits |= 0x0001 }    // NX_DEVICELCTLKEYMASK
-    if flags.contains(.maskShift) { bits |= 0x0002 }      // NX_DEVICELSHIFTKEYMASK
-    if flags.contains(.maskCommand) { bits |= 0x0008 }    // NX_DEVICELCMDKEYMASK
-    if flags.contains(.maskAlternate) { bits |= 0x0020 }  // NX_DEVICELALTKEYMASK
-    return bits
-  }
-
-  /// Construct the entire chord before posting anything, including releases.
+  /// Construct the entire chord before posting anything, including exact left/right hardware side bits.
   static func events(for shortcut: Shortcut, isolate: Bool = false) -> [CGEvent] {
+    let usesModifierPulse = shortcut.standalone != nil || shortcut.isModifierChord
     let state: CGEventSourceStateID =
-      (shortcut == Shortcut(63) || shortcut.isModifierChord) && !isolate
+      usesModifierPulse && !isolate
       ? .combinedSessionState : .privateState
     guard let source = CGEventSource(stateID: state) else { return [] }
     var sequence: [CGEvent] = []
@@ -307,8 +309,9 @@ struct Focus {
           keyDown: step.pressed)
       else { return [] }
       if step.modifier { event.type = .flagsChanged }
-      if shortcut.isModifierChord && !step.flags.isEmpty {
-        event.flags = CGEventFlags(rawValue: step.flags.rawValue | deviceSideBits(for: step.flags))
+      let needsSideBits = shortcut.hasExplicitSides || shortcut.isModifierChord || shortcut.standalone != nil
+      if needsSideBits && !step.flags.isEmpty && step.deviceBits != 0 {
+        event.flags = CGEventFlags(rawValue: step.flags.rawValue | step.deviceBits)
       } else {
         event.flags = step.flags
       }
@@ -324,7 +327,8 @@ struct Focus {
     emit: @escaping (CGEvent) -> Void,
     later: (Int, @escaping @MainActor () -> Void) -> Void
   ) {
-    guard (shortcut == Shortcut(63) || shortcut.isModifierChord),
+    let usesModifierPulse = shortcut.standalone != nil || shortcut.isModifierChord
+    guard usesModifierPulse,
       sequence.count >= 2, sequence.count.isMultiple(of: 2)
     else {
       sequence.forEach(emit)
@@ -333,28 +337,32 @@ struct Focus {
     let split = sequence.count / 2
     let press = sequence[..<split]
     let release = sequence[split...]
-    let holdMS = shortcut.isModifierChord ? 16 : 24
+    let holdMS = shortcut == Shortcut(63) ? 24 : 16
     press.forEach(emit)
     later(holdMS) { release.forEach(emit) }
   }
 
-  func send(_ shortcut: Shortcut, recheck: Bool = true) -> Bool {
+  func send(_ shortcut: Shortcut, isGlobalHotkey: Bool = false, recheck: Bool = true) -> Bool {
     let started = uptimeMS()
-    guard !globalTrigger || shortcut == Shortcut(63) || shortcut.isModifierChord else {
+    let allowedGlobal =
+      isGlobalHotkey || shortcut.standalone != nil || shortcut.isModifierChord
+      || shortcut.isFunctionKey || shortcut.usesFn
+    guard !globalTrigger || allowedGlobal else {
       return false
     }
     if recheck {
       guard
         let end = Self.current(
           forFn: globalTrigger && shortcut == Shortcut(63),
-          forModifierChord: globalTrigger && shortcut.isModifierChord,
+          forModifierChord: globalTrigger && (shortcut.isModifierChord || shortcut.standalone != nil),
+          forGlobalKey: globalTrigger && allowedGlobal,
           forReturn: shortcut == Shortcut(36)), pid == end.pid,
         window == end.window, element == end.element,
         inputStamp == end.inputStamp
       else { return false }
     }
     let isolate =
-      globalTrigger && (shortcut == Shortcut(63) || shortcut.isModifierChord)
+      globalTrigger && allowedGlobal
       && !CGEventSource.flagsState(.combinedSessionState).intersection(Shortcut.mask).isEmpty
     let sequence = Self.events(for: shortcut, isolate: isolate)
     if isolate { mic3Log.notice("Isolated global modifier pulse") }

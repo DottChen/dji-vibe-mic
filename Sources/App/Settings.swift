@@ -1,38 +1,35 @@
+import AppKit
 import RemoteCore
 import SwiftUI
 
+/// Unified single-window VibeMic interface (`900 × 608`) with native sidebar navigation.
 struct SettingsView: View {
   @ObservedObject var model: AppModel
+  @ObservedObject var journal: DailyJournal
   @StateObject private var feedback: ButtonPreview
-  @State private var showingDetails = false
+  let onCheckForUpdates: () -> Void
   @Environment(\.accessibilityReduceMotion) private var reduced
 
-  init(model: AppModel, feedback: ButtonPreview = ButtonPreview()) {
+  init(
+    model: AppModel,
+    feedback: ButtonPreview = ButtonPreview(),
+    onCheckForUpdates: @escaping () -> Void = {}
+  ) {
     self.model = model
+    self.journal = model.dailyJournal
+    self.onCheckForUpdates = onCheckForUpdates
     _feedback = StateObject(wrappedValue: feedback)
   }
 
   private var lang: AppLanguage { model.language }
-  private var enabled: [TapAction] { TapAction.allCases.filter(model.bindings.enabled) }
 
   var body: some View {
     HStack(spacing: 0) {
-      stage
-      VStack(spacing: 0) {
-        header.frame(height: 32).padding(.top, 50)
-        VStack(spacing: 0) {
-          ForEach(TapAction.allCases, id: \.self) { action in
-            shortcut(action)
-              .overlay(alignment: .bottom) {
-                if action != .undo { Rectangle().fill(Studio.rule).frame(height: 1) }
-              }
-          }
-        }
-        .padding(.top, 27)
-        Spacer(minLength: 0)
-        footer.frame(height: 40).padding(.bottom, 29)
-      }
-      .padding(.horizontal, 32)
+      sidebar
+      Rectangle().fill(Studio.sidebarRule).frame(width: 1)
+      detailPane
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Studio.panel)
     }
     .frame(width: Studio.size.width, height: Studio.size.height)
     .background(Studio.panel)
@@ -55,214 +52,1428 @@ struct SettingsView: View {
     }
   }
 
-  private var stage: some View {
-    ZStack(alignment: .topLeading) {
-      RadialGradient(
-        colors: [
-          Color(red: 0.204, green: 0.224, blue: 0.243),
-          Color(red: 0.118, green: 0.129, blue: 0.145),
-          Studio.ink,
-        ], center: UnitPoint(x: 0.45, y: 0.54), startRadius: 0, endRadius: 300)
-      TransmitterView(
-        feedback: feedback, language: lang,
-        connected: model.receiverConnected || model.powerConnected)
-      VStack(alignment: .leading, spacing: 4) {
-        Text(verbatim: "Vibe Mic 3").font(.system(size: 26, weight: .semibold))
-          .frame(height: 30)
-        let status = model.summary
-        Button {
-          showingDetails = true
-        } label: {
-          HStack(spacing: 8) {
-            Circle().fill(status.color).frame(width: 7, height: 7)
-            Text(status.text).lineLimit(1).minimumScaleFactor(0.9)
-          }
-          .font(.system(size: 13, weight: .medium))
-          .foregroundStyle(Color(white: 0.76))
-          .frame(height: 20)
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("device.status")
-        .help(lang.text("查看设备和权限", "Show device and permissions"))
-        if let telemetry = model.telemetry {
-          HStack(spacing: 16) {
-            // The app listens to one transmitter. If more are linked, warn about the weakest.
-            if let tx = telemetry.transmitters.min(by: {
-              ($0.battery.bars ?? 7) < ($1.battery.bars ?? 7)
-            }) {
-              BatteryGauge(
-                title: lang.text("发射器", "Transmitter"), battery: tx.battery, language: lang)
-            }
-            BatteryGauge(
-              title: lang.text("接收器", "Receiver"), battery: telemetry.receiver, language: lang)
-          }
-          .frame(height: 18)
-          .padding(.top, 3)
-          .accessibilityIdentifier("device.battery")
-        }
-      }
-      .frame(width: 260, alignment: .leading)
-      .padding(.leading, 28).padding(.top, 51)
-    }
-    .frame(width: Studio.stageWidth, height: Studio.size.height)
-  }
+  // MARK: - Sidebar (212pt)
 
-  private var header: some View {
-    HStack(spacing: 6) {
-      Text(lang.text("快捷键", "Shortcuts")).font(.system(size: 22, weight: .semibold))
-      Button {
-        model.reset()
-      } label: {
-        Image(systemName: "arrow.counterclockwise")
-          .font(.system(size: 13, weight: .medium))
-          .foregroundStyle(Studio.silver)
-          .frame(width: 28, height: 28)
-          .contentShape(Rectangle())
+  private var sidebar: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      // Brand row below traffic lights
+      HStack(spacing: 10) {
+        ZStack {
+          RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(Color(red: 0.173, green: 0.176, blue: 0.204))
+            .overlay(
+              RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(Color(red: 0.243, green: 0.251, blue: 0.290), lineWidth: 1))
+          TablerIcon(glyph: .waveform, size: 15, strokeWidth: 2.0)
+            .foregroundStyle(Studio.white)
+        }
+        .frame(width: 28, height: 28)
+
+        Text(verbatim: "VibeMic")
+          .font(.system(size: 14.5, weight: .semibold))
+          .foregroundStyle(Studio.white)
+
+        Spacer()
+
+        SidebarStatusDot(
+          color: brandDotStatus.color,
+          size: 8,
+          title: brandDotStatus.title,
+          detail: brandDotStatus.detail)
+          .padding(.trailing, -6)
       }
-      .buttonStyle(.plain)
-      .disabled(model.recording)
-      .accessibilityIdentifier("shortcuts.reset")
-      .accessibilityLabel(lang.text("恢复默认快捷键", "Reset shortcuts"))
-      .help(lang.text("恢复默认快捷键", "Reset shortcuts"))
+      .padding(.horizontal, 14)
+      .padding(.top, 46)
+      .padding(.bottom, 18)
+
+      // Section 1: Core
+      sidebarGroupTitle(lang.text("核心功能", "Core"))
+      VStack(spacing: 4) {
+        sidebarRow(.shortcuts, glyph: .command, tileColor: Studio.accent)
+        sidebarRow(.daily, glyph: .waveform, tileColor: Studio.red)
+        sidebarRow(.ai, glyph: .sparkles, tileColor: Studio.indigo)
+      }
+      .padding(.horizontal, 10)
+
+      // Section 2: Device & System
+      sidebarGroupTitle(lang.text("设备与系统", "Device & System"))
+        .padding(.top, 18)
+      VStack(spacing: 4) {
+        sidebarRow(.device, glyph: .microphone, tileColor: Color(red: 0.176, green: 0.659, blue: 0.384))
+        sidebarRow(.general, glyph: .settings, tileColor: Studio.slate)
+      }
+      .padding(.horizontal, 10)
+
       Spacer(minLength: 12)
-      LanguageSwitch(model: model)
+
+      // Sticky Bottom Hardware Card (Concentric: Window 20 -> pad 8 -> Footer 12 -> pad 6 -> Button 6)
+      sidebarFooterCard
+        .padding(8)
+    }
+    .frame(width: Studio.sidebarWidth)
+    .frame(maxHeight: .infinity)
+    .background(Studio.sidebar)
+  }
+
+  private func sidebarGroupTitle(_ title: String) -> some View {
+    Text(title)
+      .font(.system(size: 10.5, weight: .semibold))
+      .foregroundStyle(Studio.tertiary)
+      .padding(.horizontal, 16)
+      .padding(.bottom, 8)
+  }
+
+  private func sidebarRow(_ tab: SidebarTab, glyph: TablerGlyph, tileColor: Color) -> some View {
+    let active = model.selectedTab == tab
+    return Button {
+      // Zero animation on sidebar navigation per emil-design-engineering (frequent daily action).
+      model.selectedTab = tab
+    } label: {
+      HStack(spacing: 8) {
+        ZStack {
+          RoundedRectangle(cornerRadius: Studio.Radius.icon, style: .continuous)
+            .fill(active ? Color.white.opacity(0.18) : tileColor)
+          TablerIcon(glyph: glyph, size: 12.5, strokeWidth: 2.0)
+            .foregroundStyle(Studio.white)
+        }
+        .frame(width: 20, height: 20)
+
+        // Constant .medium weight across states prevents layout shift (ui-polish #2).
+        Text(tab.title(lang))
+          .font(.system(size: 13, weight: .medium))
+          .foregroundStyle(active ? Studio.white : Color(red: 0.831, green: 0.843, blue: 0.875))
+          .lineLimit(1)
+
+        Spacer(minLength: 4)
+
+        sidebarBadge(for: tab, active: active)
+      }
+      .padding(.horizontal, 6)
+      .frame(height: 32)
+      .background(
+        active ? Studio.accent : Color.clear,
+        in: RoundedRectangle(cornerRadius: Studio.Radius.nav, style: .continuous))
+      .contentShape(RoundedRectangle(cornerRadius: Studio.Radius.nav, style: .continuous))
+    }
+    .buttonStyle(.plain)
+    .accessibilityIdentifier("nav." + tab.rawValue)
+    .accessibilityAddTraits(active ? .isSelected : [])
+  }
+
+  private var brandDotStatus: (color: Color, title: String, detail: String?) {
+    if model.conflict {
+      return (
+        Studio.amber,
+        lang.text("按键监听已暂停", "Listening Paused"),
+        lang.text("检测到旧版正在运行，请先退出旧版后重试", "A legacy instance is running; quit it first"))
+    }
+    if let issue = model.issue {
+      return (Studio.amber, issue.title(lang), issue.advice(lang))
+    }
+    if model.running || model.preview {
+      let detail: String = {
+        if model.preview {
+          return lang.text("接收器与发射器已连接", "Receiver and transmitter connected")
+        }
+        if model.receiverConnected && model.transmitterConnected {
+          return lang.text("接收器与发射器已连接", "Receiver and transmitter connected")
+        }
+        if model.receiverConnected {
+          return lang.text("接收器已连接 · 等待发射器", "Receiver connected · waiting for TX")
+        }
+        return model.receiver
+      }()
+      return (Studio.green, lang.text("按键监听中", "Button Listening Active"), detail)
+    }
+    return (
+      Studio.tertiary,
+      lang.text("按键监听已暂停", "Button Listening Paused"),
+      lang.text("点击左下角「开始监听」启用麦克风按键", "Click Start Listening below to enable mic buttons"))
+  }
+
+  private var missingPermissionsSummary: String {
+    if model.preview {
+      return lang.text("缺少权限：麦克风", "Missing: Microphone")
+    }
+    var missing: [String] = []
+    if !model.trusted { missing.append(lang.text("辅助功能", "Accessibility")) }
+    if model.needsHID && !model.monitored { missing.append(lang.text("输入监控", "Input Monitoring")) }
+    if journal.config.enabled && !journal.micAuthorized {
+      missing.append(lang.text("麦克风", "Microphone"))
+    }
+    if journal.config.enabled && journal.config.captureSystemAudio
+      && journal.systemAudioError != nil
+    {
+      missing.append(lang.text("系统音频录制", "System Audio"))
+    }
+    let sep = lang == .chinese ? "、" : ", "
+    return lang.text("缺少权限：", "Missing: ") + missing.joined(separator: sep)
+  }
+
+  @ViewBuilder
+  private func sidebarBadge(for tab: SidebarTab, active: Bool) -> some View {
+    switch tab {
+    case .device:
+      if let issue = model.issue {
+        SidebarStatusDot(
+          color: active ? Studio.white : Studio.amber,
+          size: 7,
+          toneColor: Studio.amber,
+          title: issue.title(lang),
+          detail: issue.advice(lang))
+          .padding(.trailing, -2)
+      }
+    case .general:
+      if model.hasPermissionWarning || model.preview {
+        SidebarStatusDot(
+          color: active ? Studio.white : Studio.amber,
+          size: 7,
+          toneColor: Studio.amber,
+          title: lang.text("需要系统权限", "Permissions Needed"),
+          detail: missingPermissionsSummary)
+          .padding(.trailing, -2)
+      }
+    default:
+      EmptyView()
     }
   }
 
-  private func shortcut(_ action: TapAction) -> some View {
-    let title = action.title(lang)
-    let key = model.bindings[action]
-    let on = model.bindings.enabled(action)
-    let lit = feedback.highlight == action
-    let hint = lang.text("仅演示按键", "Preview this press")
-    return HStack(spacing: 0) {
-      Button {
-        feedback.play([action], reduced: reduced)
-      } label: {
-        HStack(spacing: 0) {
-          Image(systemName: action == .dictate ? "link" : "power")
-            .font(.system(size: 18, weight: .medium))
-            .frame(width: 22)
-            .padding(.trailing, 16)
-            .foregroundStyle(lit ? Studio.blue : Color(white: 0.86))
-          VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.system(size: 15, weight: .medium))
-              .foregroundStyle(lit ? Studio.blue : Studio.white)
-              .frame(height: 21)
-            Text(on ? key.caption(lang) : lang.text("已关闭", "Off"))
-              .font(.system(size: 12))
-              .foregroundStyle(lit ? Studio.blue : Studio.silver)
-              .frame(height: 17)
-          }
-          .lineLimit(1)
-          .minimumScaleFactor(0.92)
-        }
-        .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
-        .contentShape(Rectangle())
-        .opacity(on ? 1 : 0.68)
-      }
-      .buttonStyle(.plain)
-      .accessibilityLabel(title + " " + hint)
-      .accessibilityIdentifier("preview." + action.rawValue)
-      .help(hint)
-      .disabled(model.recording)
-      ShortcutRecorder(
-        shortcut: key, language: lang, lit: lit,
-        onChange: { model.assign($0, to: action) },
-        onRecording: { model.setRecording($0) }
-      )
-      .frame(width: 112, height: 32)
-      .accessibilityIdentifier("shortcut." + action.rawValue)
-      Toggle(
-        title,
-        isOn: Binding(
-          get: { model.bindings.enabled(action) },
-          set: { model.setEnabled($0, for: action) })
-      )
-      .toggleStyle(KeySwitch())
-      .frame(width: 52, alignment: .trailing)
-      .disabled(model.recording)
-      .help((on ? lang.text("停用", "Disable ") : lang.text("启用", "Enable ")) + title)
-      .accessibilityIdentifier("enabled." + action.rawValue)
-    }
-    .frame(height: 78)
-    .contentShape(Rectangle())
-    .onHover { inside in
-      if inside {
-        feedback.hover = action
-      } else if feedback.hover == action {
-        feedback.hover = nil
-      }
-    }
+  private var weakestTransmitter: Telemetry.Transmitter? {
+    model.telemetry?.transmitters.min(by: { ($0.battery.bars ?? 7) < ($1.battery.bars ?? 7) })
   }
 
-  private var footer: some View {
-    HStack(spacing: 12) {
-      Button {
-        showingDetails = true
-      } label: {
-        HStack(spacing: 7) {
-          Image(systemName: "info.circle").font(.system(size: 15))
-          Text(
-            model.anyPower
-              ? lang.text("内录前请暂停监听", "Pause before recording")
-              : lang.text("设备与权限", "Device and access")
-          )
-          .font(.system(size: 13))
-          .lineLimit(1)
-        }
-        .foregroundStyle(Color(white: 0.74))
-        .frame(height: 36)
-        .contentShape(Rectangle())
-      }
-      .buttonStyle(.plain)
-      .help(lang.text("设备、权限与录音说明", "Device, permissions and recording"))
-      .accessibilityIdentifier("device.details")
-      .popover(isPresented: $showingDetails, arrowEdge: .top) {
-        DeviceDetails(model: model)
-      }
-      Spacer(minLength: 0)
-      Button(action: mainAction) {
-        HStack(spacing: 7) {
-          if model.preview {
-            Image(systemName: feedback.demonstrating ? "stop.fill" : "play.fill")
-              .font(.system(size: 12))
+  private var sidebarFooterCard: some View {
+    VStack(spacing: 0) {
+      Group {
+        if model.displayedModel.supportsTelemetry, let telemetry = model.telemetry {
+          HStack(spacing: 0) {
+            if let tx = weakestTransmitter {
+              BatteryGauge(title: "TX", battery: tx.battery, language: lang)
+            } else {
+              Text(verbatim: "TX —")
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(Studio.tertiary)
+            }
+            Spacer(minLength: 4)
+            BatteryGauge(title: "RX", battery: telemetry.receiver, language: lang)
           }
-          Text(actionTitle)
+          .padding(.horizontal, 10)
+        } else {
+          HStack(spacing: 7) {
+            Circle()
+              .fill(
+                model.interfaceHealth.attached || model.preview ? Studio.green : Studio.tertiary)
+              .frame(width: 7, height: 7)
+            Text(verbatim: model.displayedModel.title)
+              .font(.system(size: 11.5, weight: .medium))
+              .foregroundStyle(Studio.white)
+              .lineLimit(1)
+            Spacer(minLength: 0)
+          }
+          .padding(.horizontal, 10)
         }
       }
-      .buttonStyle(ActionStyle(secondary: model.running || feedback.demonstrating))
-      .disabled(model.recording || (enabled.isEmpty && !model.conflict))
+      .frame(height: 34)
+
+      Rectangle()
+        .fill(Color(red: 0.208, green: 0.216, blue: 0.255))
+        .frame(height: 1)
+        .padding(.horizontal, 6)
+
+      Button(action: footerPrimaryAction) {
+        HStack(spacing: 6) {
+          TablerIcon(
+            glyph: (model.running || model.preview) ? .playerPause : .playerPlay,
+            size: 12, strokeWidth: 2.0)
+          Text(footerButtonTitle)
+        }
+      }
+      .buttonStyle(VibeButtonStyle(prominent: !model.running && !model.preview && model.permitted, height: 26, fillWidth: true))
+      .disabled(model.recording || (!model.anyPower && !model.needsHID && !model.conflict))
+      .padding(6)
       .accessibilityIdentifier("controls.primary")
     }
+    .background(
+      Color(red: 0.157, green: 0.161, blue: 0.188),
+      in: RoundedRectangle(cornerRadius: Studio.Radius.footer, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: Studio.Radius.footer, style: .continuous)
+        .strokeBorder(Color(red: 0.212, green: 0.220, blue: 0.259), lineWidth: 1))
   }
 
-  private var actionTitle: String {
-    if model.preview {
-      return feedback.demonstrating
-        ? lang.text("停止演示", "Stop demo") : lang.text("按键演示", "Play demo")
-    }
-    if model.conflict { return lang.text("重新检查", "Check again") }
-    if model.running { return lang.text("暂停监听", "Pause") }
-    if !model.permitted { return lang.text("允许访问…", "Allow access…") }
-    return lang.text("开始监听", "Start listening")
+  private var footerButtonTitle: String {
+    if model.conflict { return lang.text("重新检查", "Check Again") }
+    if model.running || model.preview { return lang.text("暂停监听", "Pause") }
+    if !model.permitted { return lang.text("允许访问…", "Allow Access…") }
+    return lang.text("开始监听", "Start Listening")
   }
 
-  private func mainAction() {
+  private func footerPrimaryAction() {
     if model.preview {
-      if feedback.demonstrating {
-        feedback.stop()
-      } else {
-        feedback.play(enabled, demo: true, reduced: reduced)
-      }
+      feedback.demonstrating
+        ? feedback.stop()
+        : feedback.play(TapAction.allCases.filter(model.bindings.enabled), demo: true, reduced: reduced)
     } else if model.conflict {
       model.refresh()
-      showingDetails = model.conflict
+      model.selectedTab = .general
     } else if !model.running && !model.permitted {
+      model.selectedTab = .general
       model.requestAccess()
     } else {
       model.toggle()
+    }
+  }
+
+  // MARK: - Detail Switcher
+
+  @ViewBuilder
+  private var detailPane: some View {
+    switch model.selectedTab {
+    case .shortcuts:
+      ShortcutsPane(model: model, feedback: feedback)
+    case .daily:
+      DailyJournalPane(model: model, journal: journal)
+    case .ai:
+      AIPane(model: model, journal: journal)
+    case .device:
+      DeviceAudioPane(model: model)
+    case .general:
+      GeneralPane(model: model, journal: journal, onCheckForUpdates: onCheckForUpdates)
+    }
+  }
+}
+
+// =========================================================================
+// TAB 1: Shortcuts Pane (Artboard 01 & 07)
+// =========================================================================
+
+private struct ShortcutsPane: View {
+  @ObservedObject var model: AppModel
+  @ObservedObject var feedback: ButtonPreview
+  @Environment(\.accessibilityReduceMotion) private var reduced
+
+  private var lang: AppLanguage { model.language }
+  private var powerSupported: Bool { model.displayedModel.supportsPowerButtons }
+  private var enabledActions: [TapAction] {
+    TapAction.allCases.filter { action in
+      model.bindings.enabled(action) && (action == .dictate || powerSupported)
+    }
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      PaneHeader(lang.text("按键控制", "Shortcuts")) {
+        Button {
+          model.reset()
+        } label: {
+          HStack(spacing: 5) {
+            TablerIcon(glyph: .rotateCcw, size: 13)
+            Text(lang.text("恢复默认", "Reset"))
+          }
+        }
+        .buttonStyle(VibeButtonStyle(height: 28))
+        .disabled(model.recording)
+        .accessibilityIdentifier("shortcuts.reset")
+
+        Button {
+          if feedback.demonstrating {
+            feedback.stop()
+          } else {
+            feedback.play(enabledActions.isEmpty ? [.dictate] : enabledActions, demo: true, reduced: reduced)
+          }
+        } label: {
+          HStack(spacing: 5) {
+            TablerIcon(glyph: feedback.demonstrating ? .playerStop : .playerPlay, size: 12)
+            Text(
+              feedback.demonstrating
+                ? lang.text("停止演示", "Stop")
+                : lang.text("按键演示", "Demo"))
+          }
+        }
+        .buttonStyle(VibeButtonStyle(height: 28))
+        .disabled(model.recording)
+      }
+
+      VStack(alignment: .leading, spacing: 0) {
+        // Top taller wide 3D Hardware Model Showcase
+        HardwareModelStage(model: model, feedback: feedback)
+          .frame(height: 248)
+
+        // Bottom Group 1: Link Button
+        SectionHeading(title: lang.text("配对键", "Link Button"))
+          .padding(.top, 14)
+          .padding(.bottom, 6)
+        GroupedCard {
+          shortcutRow(.dictate, disabled: false, showsDivider: false)
+        }
+
+        // Bottom Group 2: Power Button
+        SectionHeading(
+          title: lang.text("电源键", "Power Button"),
+          trailing: powerSupported ? nil : lang.text("仅支持 DJI Mic 3", "DJI Mic 3 only")
+        )
+        .padding(.top, 12)
+        .padding(.bottom, 6)
+
+        GroupedCard {
+          shortcutRow(.send, disabled: !powerSupported, showsDivider: true)
+          shortcutRow(.undo, disabled: !powerSupported, showsDivider: false)
+        }
+
+        // Contextual Notice Banner paired below Power Button (R = 14)
+        noticeStrip
+          .padding(.top, 12)
+      }
+      .padding(.horizontal, Studio.contentPadding)
+      .padding(.top, 14)
+
+      Spacer(minLength: 0)
+    }
+  }
+
+  private func shortcutRow(_ action: TapAction, disabled: Bool, showsDivider: Bool) -> some View {
+    let title = action.title(lang)
+    let key = model.bindings[action]
+    let on = model.bindings.enabled(action) && !disabled
+    let lit = !disabled && feedback.highlight == action
+    let glyph: TablerGlyph = action == .dictate ? .link : .power
+
+    return VStack(spacing: 0) {
+      HStack(spacing: 10) {
+        Button {
+          guard !disabled else { return }
+          feedback.play([action], reduced: reduced)
+        } label: {
+          HStack(spacing: 10) {
+            TablerIcon(glyph: glyph, size: 17)
+              .foregroundStyle(disabled ? Studio.disabled : (lit ? Studio.blue : Studio.secondary))
+              .frame(width: 20)
+            Text(title)
+              .font(.system(size: 13.5, weight: .medium))
+              .foregroundStyle(disabled ? Studio.disabled : (lit ? Studio.blue : Studio.white))
+              .lineLimit(1)
+              .minimumScaleFactor(0.92)
+            Spacer(minLength: 0)
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+          .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled || model.recording)
+        .accessibilityIdentifier("preview." + action.rawValue)
+
+        ShortcutRecorder(
+          shortcut: key,
+          language: lang,
+          lit: lit,
+          onChange: { model.assign($0, to: action) },
+          onRecording: { model.setRecording($0) }
+        )
+        .frame(width: 204, height: 30)
+        .padding(.trailing, 12)
+        .disabled(disabled)
+        .accessibilityIdentifier("shortcut." + action.rawValue)
+
+        Toggle(
+          title,
+          isOn: Binding(
+            get: { on },
+            set: { model.setEnabled($0, for: action) })
+        )
+        .toggleStyle(.switch)
+        .labelsHidden()
+        .controlSize(.small)
+        .disabled(disabled || model.recording)
+        .accessibilityIdentifier("enabled." + action.rawValue)
+      }
+      .padding(.horizontal, 16)
+      .frame(height: 48)
+      .onHover { inside in
+        guard !disabled else { return }
+        if inside {
+          feedback.hover = action
+        } else if feedback.hover == action {
+          feedback.hover = nil
+        }
+      }
+
+      if showsDivider {
+        FormDivider()
+      }
+    }
+  }
+
+  private var noticeStrip: some View {
+    let isWarn = powerSupported
+    return HStack(spacing: 9) {
+      TablerIcon(glyph: .infoCircle, size: 16, strokeWidth: 1.8)
+        .foregroundStyle(isWarn ? Studio.amber : Studio.secondary)
+      Text(
+        isWarn
+          ? lang.text("内录前请暂停监听", "Pause listening before internal recording")
+          : lang.text("非 Mic 3 机型支持配对键与音频录音", "Link button and audio recording supported on this model")
+      )
+      .font(.system(size: 12, weight: .medium))
+      .foregroundStyle(isWarn ? Studio.amberText : Studio.secondary)
+      .lineLimit(1)
+      Spacer(minLength: 0)
+    }
+    .padding(.horizontal, 14)
+    .frame(height: 38)
+    .background(
+      isWarn ? Studio.amberSoft : Color(red: 0.133, green: 0.137, blue: 0.161),
+      in: RoundedRectangle(cornerRadius: Studio.Radius.card, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: Studio.Radius.card, style: .continuous)
+        .strokeBorder(isWarn ? Studio.amberBorder : Studio.groupBorder, lineWidth: 1))
+  }
+}
+
+// =========================================================================
+// TAB 3: Transcription & AI Pane (Artboard 03)
+// =========================================================================
+
+private struct AIPane: View {
+  @ObservedObject var model: AppModel
+  @ObservedObject var journal: DailyJournal
+
+  private enum KeyVerifyState: Equatable {
+    case idle
+    case verifying
+    case verified
+    case failed(short: String, detail: String)
+  }
+
+  @State private var openAIKey = ""
+  @State private var anthropicKey = ""
+  @State private var geminiKey = ""
+  @State private var doubaoKey = ""
+  @State private var keyStates: [SecretAccount: KeyVerifyState] = [:]
+
+  private var lang: AppLanguage { model.language }
+  private var cfg: DailyConfig { journal.config }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      PaneHeader(lang.text("转录与总结", "Transcription & Summary"))
+
+      ScrollView {
+        VStack(alignment: .leading, spacing: 14) {
+          transcriptionSection
+          summarySection
+          apiKeysSection
+        }
+        .padding(.horizontal, Studio.contentPadding)
+        .padding(.vertical, 14)
+      }
+    }
+    .onAppear {
+      loadSecrets()
+      model.refreshCLIStatus()
+    }
+  }
+
+  private var transcriptionSection: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      SectionHeading(title: lang.text("语音转录", "Transcription"))
+      GroupedCard {
+        FormRow(title: lang.text("引擎", "Engine"), height: 38, showsDivider: true) {
+          FitMenuPicker(
+            options: TranscriptionProvider.allCases,
+            selection: cfg.transcriptionProvider,
+            title: { $0.title(lang) },
+            onSelect: { val in journal.updateConfig { $0.transcriptionProvider = val } })
+        }
+
+        if cfg.transcriptionProvider == .doubao {
+          FormRow(title: lang.text("模型", "Model"), height: 38, showsDivider: true) {
+            FitMenuPicker(
+              options: DoubaoTranscriptionModel.allCases,
+              selection: cfg.transcriptionDoubaoModel,
+              title: { $0.title(lang) },
+              onSelect: { val in journal.updateConfig { $0.transcriptionDoubaoModel = val } })
+          }
+        } else if cfg.transcriptionProvider == .gemini {
+          FormRow(title: lang.text("模型", "Model"), height: 38, showsDivider: true) {
+            FitMenuPicker(
+              options: GeminiTranscriptionModel.allCases,
+              selection: cfg.transcriptionGeminiModel,
+              title: { $0.title(lang) },
+              onSelect: { val in journal.updateConfig { $0.transcriptionGeminiModel = val } })
+          }
+        } else if cfg.transcriptionProvider == .openAI {
+          FormRow(title: lang.text("模型", "Model"), height: 38, showsDivider: true) {
+            FitMenuPicker(
+              options: OpenAITranscriptionModel.allCases,
+              selection: cfg.transcriptionOpenAIModel,
+              title: { $0.title(lang) },
+              onSelect: { val in journal.updateConfig { $0.transcriptionOpenAIModel = val } })
+          }
+        }
+
+        FormRow(title: lang.text("语言", "Language"), height: 36, showsDivider: true) {
+          FitMenuPicker(
+            options: TranscriptionLocale.allCases,
+            selection: cfg.transcriptionLocale,
+            title: { $0.title(lang) },
+            onSelect: { val in journal.updateConfig { $0.transcriptionLocale = val } })
+        }
+
+        FormRow(
+          title: lang.text("说话人识别", "Speaker Diarization"), height: 36, showsDivider: false
+        ) {
+          diarizationSupportNote
+          Toggle(
+            lang.text("说话人识别", "Speaker Diarization"),
+            isOn: Binding(
+              get: { cfg.enableSpeakerDiarization },
+              set: { val in
+                journal.updateConfig { $0.enableSpeakerDiarization = val }
+                if val && usesLocalAsyncDiarizer {
+                  journal.downloadDiarizerModels()
+                }
+              })
+          )
+          .toggleStyle(.switch)
+          .labelsHidden()
+          .controlSize(.small)
+        }
+      }
+    }
+  }
+
+  private var usesLocalAsyncDiarizer: Bool {
+    switch cfg.transcriptionProvider {
+    case .gemini: false
+    case .openAI: cfg.transcriptionOpenAIModel != .gpt4oTranscribeDiarize
+    case .appleOffline, .doubao: true
+    }
+  }
+
+  @ViewBuilder
+  private var diarizationSupportNote: some View {
+    if !usesLocalAsyncDiarizer {
+      Text(lang.text("模型原生支持", "Native"))
+        .font(.system(size: 11))
+        .foregroundStyle(Studio.green)
+    } else {
+      switch journal.diarizerModelState {
+      case .ready:
+        Text(lang.text("本机 CoreML 异步识别已就绪", "Local CoreML Async Ready"))
+          .font(.system(size: 11))
+          .foregroundStyle(Studio.green)
+      case .downloading(let pct):
+        HStack(spacing: 6) {
+          ProgressView()
+            .controlSize(.mini)
+            .scaleEffect(0.75)
+          Text(
+            lang.text(
+              "下载声纹模型 \(Int((pct * 100).rounded()))%",
+              "Downloading model \(Int((pct * 100).rounded()))%")
+          )
+          .font(.system(size: 11))
+          .monospacedDigit()
+          .foregroundStyle(Studio.blue)
+        }
+      case .failed:
+        HStack(spacing: 6) {
+          Text(lang.text("模型下载失败", "Download failed"))
+            .font(.system(size: 11))
+            .foregroundStyle(Studio.amberText)
+          Button(lang.text("重试", "Retry")) {
+            journal.downloadDiarizerModels()
+          }
+          .buttonStyle(VibeButtonStyle(height: 22))
+        }
+      case .notDownloaded:
+        HStack(spacing: 6) {
+          Text(lang.text("本机 CoreML 异步（约 14 MB）", "Local CoreML Async (~14 MB)"))
+            .font(.system(size: 11))
+            .foregroundStyle(Studio.tertiary)
+          if cfg.enableSpeakerDiarization {
+            Button(lang.text("下载模型", "Download")) {
+              journal.downloadDiarizerModels()
+            }
+            .buttonStyle(VibeButtonStyle(height: 22))
+          }
+        }
+      }
+    }
+  }
+
+  private var summarySection: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      SectionHeading(title: lang.text("每日总结", "Daily Summary"))
+      GroupedCard {
+        FormRow(title: lang.text("引擎", "Engine"), height: 38, showsDivider: true) {
+          FitMenuPicker(
+            options: SummaryProvider.allCases,
+            selection: cfg.summaryProvider,
+            title: { $0.title(lang) },
+            onSelect: { val in journal.updateConfig { $0.summaryProvider = val } })
+        }
+
+        if cfg.summaryProvider.requiresModelSelection {
+          FormRow(title: lang.text("模型", "Model"), height: 38, showsDivider: true) {
+            summaryModelPicker
+          }
+
+          FormRow(title: lang.text("思考强度", "Reasoning Effort"), height: 38, showsDivider: true) {
+            FitMenuPicker(
+              options: cfg.supportedSummaryEfforts,
+              selection: cfg.effectiveSummaryEffort,
+              title: { $0.title(lang) },
+              onSelect: { val in journal.updateConfig { $0.summaryEffort = val } })
+          }
+        }
+
+        FormRow(title: lang.text("本机 CLI", "Local CLI"), height: 36, showsDivider: false) {
+          HStack(spacing: 8) {
+            StatusPill(
+              text: "claude",
+              tone: model.cliStatus.claude ? .green : .muted,
+              filledDot: model.cliStatus.claude)
+            StatusPill(
+              text: "agy",
+              tone: model.cliStatus.agy ? .green : .muted,
+              filledDot: model.cliStatus.agy)
+            StatusPill(
+              text: "codex",
+              tone: model.cliStatus.codex ? .green : .muted,
+              filledDot: model.cliStatus.codex)
+          }
+          .onTapGesture { model.refreshCLIStatus() }
+          .help(lang.text("点击重新检测本机 CLI 可用状态", "Click to re-check local CLI binaries"))
+        }
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var summaryModelPicker: some View {
+    switch cfg.summaryProvider {
+    case .claudeCLI:
+      FitMenuPicker(
+        options: ClaudeCLIModel.allCases,
+        selection: cfg.claudeCLIModel,
+        title: { $0.title(lang) },
+        onSelect: { val in journal.updateConfig { $0.claudeCLIModel = val } })
+    case .codexCLI:
+      FitMenuPicker(
+        options: CodexCLIModel.allCases,
+        selection: cfg.codexCLIModel,
+        title: { $0.title(lang) },
+        onSelect: { val in journal.updateConfig { $0.codexCLIModel = val } })
+    case .agyCLI:
+      FitMenuPicker(
+        options: AgyCLIModel.allCases,
+        selection: cfg.agyCLIModel,
+        title: { $0.title(lang) },
+        onSelect: { val in journal.updateConfig { $0.agyCLIModel = val } })
+    case .openAI:
+      FitMenuPicker(
+        options: OpenAISummaryModel.allCases,
+        selection: cfg.summaryOpenAIModel,
+        title: { $0.title(lang) },
+        onSelect: { val in journal.updateConfig { $0.summaryOpenAIModel = val } })
+    case .anthropic:
+      FitMenuPicker(
+        options: AnthropicSummaryModel.allCases,
+        selection: cfg.summaryAnthropicModel,
+        title: { $0.title(lang) },
+        onSelect: { val in journal.updateConfig { $0.summaryAnthropicModel = val } })
+    case .gemini:
+      FitMenuPicker(
+        options: GeminiSummaryModel.allCases,
+        selection: cfg.summaryGeminiModel,
+        title: { $0.title(lang) },
+        onSelect: { val in journal.updateConfig { $0.summaryGeminiModel = val } })
+    case .none:
+      EmptyView()
+    }
+  }
+
+  private var apiKeysSection: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack(alignment: .firstTextBaseline) {
+        Text(lang.text("API 密钥", "API Keys"))
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(Studio.secondary)
+        Spacer()
+        HStack(spacing: 4) {
+          TablerIcon(glyph: .key, size: 11.5)
+          Text(lang.text("安全存储于钥匙串", "Stored securely in Keychain"))
+            .font(.system(size: 11))
+        }
+        .foregroundStyle(Studio.tertiary)
+      }
+      .padding(.horizontal, 4)
+
+      GroupedCard {
+        keyRow(.openAI, text: $openAIKey, showsDivider: true)
+        keyRow(.anthropic, text: $anthropicKey, showsDivider: true)
+        keyRow(.gemini, text: $geminiKey, showsDivider: true)
+        keyRow(.doubao, text: $doubaoKey, showsDivider: false)
+      }
+    }
+  }
+
+  private func keyRow(_ account: SecretAccount, text: Binding<String>, showsDivider: Bool)
+    -> some View
+  {
+    let state = keyStates[account] ?? .idle
+    let isVerifying = state == .verifying
+    let isVerified = state == .verified
+    let failedInfo: (short: String, detail: String)? = {
+      if case .failed(let short, let detail) = state { return (short, detail) }
+      return nil
+    }()
+
+    return VStack(spacing: 0) {
+      HStack(spacing: 10) {
+        Text(account.title(lang))
+          .font(.system(size: 13))
+          .foregroundStyle(Studio.white)
+          .lineLimit(1)
+        Spacer(minLength: 10)
+
+        SecretKeyField(
+          placeholder: account.placeholder(lang),
+          text: text,
+          hasError: failedInfo != nil,
+          onSubmit: { verifyAndSave(account: account, value: text.wrappedValue) }
+        )
+        .onChange(of: text.wrappedValue) {
+          if case .failed = keyStates[account] {
+            keyStates[account] = .idle
+          }
+        }
+
+        Button {
+          verifyAndSave(account: account, value: text.wrappedValue)
+        } label: {
+          if isVerifying {
+            ProgressView()
+              .controlSize(.mini)
+              .scaleEffect(0.8)
+              .frame(minWidth: 42)
+          } else if isVerified {
+            HStack(spacing: 4) {
+              TablerIcon(glyph: .check, size: 12.5, strokeWidth: 2.3)
+              Text(lang.text("已通过", "OK"))
+            }
+            .foregroundStyle(Studio.green)
+            .frame(minWidth: 42)
+          } else if let err = failedInfo {
+            HStack(spacing: 4) {
+              TablerIcon(glyph: .alertTriangle, size: 12, strokeWidth: 2.0)
+              Text(err.short)
+                .lineLimit(1)
+            }
+            .foregroundStyle(Studio.red)
+          } else {
+            Text(lang.text("保存", "Save"))
+              .frame(minWidth: 42)
+          }
+        }
+        .buttonStyle(
+          KeyActionButtonStyle(
+            tone: failedInfo != nil ? .red : (isVerified ? .green : .neutral)))
+        .disabled(isVerifying)
+        .help(failedInfo?.detail ?? lang.text("检测密钥有效性并保存到钥匙串", "Verify API key and save to Keychain"))
+      }
+      .padding(.horizontal, 16)
+      .frame(height: 38)
+
+      if let err = failedInfo, !err.detail.isEmpty {
+        HStack(spacing: 6) {
+          Spacer(minLength: 0)
+          Text(err.detail)
+            .font(.system(size: 11))
+            .foregroundStyle(Studio.red)
+            .lineLimit(2)
+            .multilineTextAlignment(.trailing)
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 10)
+      }
+
+      if showsDivider {
+        FormDivider()
+      }
+    }
+  }
+
+  private func verifyAndSave(account: SecretAccount, value: String) {
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty {
+      _ = KeychainStore.write("", for: account)
+      keyStates[account] = .verified
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+        if keyStates[account] == .verified { keyStates[account] = .idle }
+      }
+      return
+    }
+    guard !model.preview else {
+      keyStates[account] = .verified
+      return
+    }
+    keyStates[account] = .verifying
+    let currentDoubao = cfg.transcriptionDoubaoModel
+    let currentLang = lang
+    Task {
+      let result = await APIKeyValidator.validate(
+        account: account, key: trimmed, doubaoModel: currentDoubao, language: currentLang)
+      await MainActor.run {
+        if result.ok {
+          _ = KeychainStore.write(trimmed, for: account)
+          keyStates[account] = .verified
+          DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+            if keyStates[account] == .verified { keyStates[account] = .idle }
+          }
+        } else {
+          keyStates[account] = .failed(short: result.shortBadge, detail: result.detail)
+        }
+      }
+    }
+  }
+
+  private func loadSecrets() {
+    guard !model.preview else {
+      openAIKey = "sk-vibemic-preview-key"
+      return
+    }
+    openAIKey = KeychainStore.read(.openAI)
+    anthropicKey = KeychainStore.read(.anthropic)
+    geminiKey = KeychainStore.read(.gemini)
+    doubaoKey = KeychainStore.read(.doubao)
+  }
+}
+
+// =========================================================================
+// TAB 4: Device & Audio Pane (Artboard 04)
+// =========================================================================
+
+private struct DeviceAudioPane: View {
+  @ObservedObject var model: AppModel
+  private var lang: AppLanguage { model.language }
+  private var health: InterfaceHealth { model.interfaceHealth }
+  private var primaryTX: Telemetry.Transmitter? { model.telemetry?.transmitters.first }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      PaneHeader(lang.text("设备与音频", "Device & Audio")) {
+        Menu {
+          Button {
+            model.selectModel(nil)
+          } label: {
+            Text(lang.text("自动识别接收器", "Auto-Detect Receiver"))
+          }
+          Divider()
+          ForEach(MicModel.allCases) { item in
+            Button {
+              model.selectModel(item)
+            } label: {
+              Text(verbatim: item.title)
+            }
+          }
+        } label: {
+          Text(
+            model.isAutoDetectedModel
+              ? "\(model.displayedModel.title)\(lang.text("（自动）", " (Auto)"))"
+              : model.displayedModel.title
+          )
+          .font(.system(size: 12, weight: .medium))
+          .foregroundStyle(Studio.white)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .padding(.horizontal, 12)
+        .frame(height: 28)
+        .background(
+          Studio.ctrlFill,
+          in: RoundedRectangle(cornerRadius: Studio.Radius.control, style: .continuous))
+        .overlay(
+          RoundedRectangle(cornerRadius: Studio.Radius.control, style: .continuous)
+            .strokeBorder(Studio.ctrlBorder, lineWidth: 1))
+
+        Button {
+          model.recheckHardware()
+        } label: {
+          HStack(spacing: 5) {
+            TablerIcon(glyph: .refresh, size: 13)
+            Text(lang.text("重新检查", "Recheck"))
+          }
+        }
+        .buttonStyle(VibeButtonStyle(height: 28))
+      }
+
+      ScrollView {
+        VStack(alignment: .leading, spacing: 18) {
+          hardwareCardsSection
+          if let issue = model.issue {
+            issueBanner(issue)
+          }
+          usbDiagnosticsSection
+          audioInputSection
+          supportedFamilySection
+        }
+        .padding(.horizontal, Studio.contentPadding)
+        .padding(.vertical, 20)
+      }
+    }
+  }
+
+  private var hardwareCardsSection: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      SectionHeading(title: lang.text("硬件状态", "Hardware Status"))
+      HStack(spacing: 16) {
+        // Left: Transmitter Card
+        GroupedCard {
+          VStack(spacing: 0) {
+            HStack {
+              Text(
+                primaryTX.map { lang.text("发射器 · TX\($0.slot)", "Transmitter · TX\($0.slot)") }
+                  ?? lang.text("发射器 · TX", "Transmitter · TX")
+              )
+              .font(.system(size: 13.5, weight: .semibold))
+              Spacer()
+              StatusPill(
+                text: primaryTX != nil
+                  ? lang.text("已连接", "Connected")
+                  : lang.text("未连接", "Offline"),
+                tone: primaryTX != nil ? .green : .muted)
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 44)
+            FormDivider()
+
+            metricRow(lang.text("电量", "Battery")) {
+              if let tx = primaryTX {
+                HStack(spacing: 8) {
+                  BatteryGauge(title: "TX", battery: tx.battery, language: lang, showsTitle: false)
+                  Text(tx.battery.ratioText)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(tx.battery.charging ? Studio.green : Studio.white)
+                }
+              } else {
+                Text("—").font(.system(size: 12.5)).foregroundStyle(Studio.tertiary)
+              }
+            }
+
+            metricRow(lang.text("降噪", "Noise Reduction")) {
+              Text(primaryTX?.noiseText(lang) ?? "—")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(primaryTX != nil ? Studio.white : Studio.tertiary)
+            }
+
+            metricRow(lang.text("内录空间", "Storage")) {
+              if let pct = primaryTX?.storage {
+                HStack(spacing: 8) {
+                  GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                      Capsule().fill(Studio.inset)
+                      Capsule()
+                        .fill(pct <= 15 ? Studio.amber : Studio.green)
+                        .frame(width: max(4, geo.size.width * CGFloat(pct) / 100.0))
+                    }
+                  }
+                  .frame(width: 72, height: 6)
+                  Text("\(pct)%")
+                    .font(.system(size: 12, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(Studio.white)
+                }
+              } else {
+                Text("—").font(.system(size: 12.5)).foregroundStyle(Studio.tertiary)
+              }
+            }
+          }
+          .padding(.bottom, 6)
+        }
+        .frame(maxWidth: .infinity)
+
+        // Right: Receiver Card
+        GroupedCard {
+          VStack(spacing: 0) {
+            HStack {
+              Text(lang.text("接收器 · RX", "Receiver · RX"))
+                .font(.system(size: 13.5, weight: .semibold))
+              Spacer()
+              StatusPill(
+                text: health.attached
+                  ? (model.issue != nil ? lang.text("异常", "Fault") : lang.text("正常", "Ready"))
+                  : lang.text("未接入", "Unplugged"),
+                tone: health.attached ? (model.issue != nil ? .amber : .green) : .muted)
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 44)
+            FormDivider()
+
+            metricRow(lang.text("电量", "Battery")) {
+              if let rx = model.telemetry?.receiver {
+                HStack(spacing: 6) {
+                  BatteryGauge(title: "RX", battery: rx, language: lang, showsTitle: false)
+                  Text(rx.ratioText)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(rx.charging ? Studio.green : Studio.white)
+                }
+              } else {
+                Text("—").font(.system(size: 12.5)).foregroundStyle(Studio.tertiary)
+              }
+            }
+
+            metricRow(lang.text("模式", "Channel Mode")) {
+              Text(
+                health.attached
+                  ? (health.channelCompatible
+                    ? lang.text("单 / 双声道", "Mono / Stereo")
+                    : lang.text("四声道（不兼容）", "Quad (Unsupported)"))
+                  : "—"
+              )
+              .font(.system(size: 12.5, weight: .medium))
+              .foregroundStyle(
+                !health.attached
+                  ? Studio.tertiary : (health.channelCompatible ? Studio.white : Studio.amber))
+            }
+
+            metricRow("USB ID") {
+              Text(verbatim: health.usbIDHex)
+                .font(.system(size: 12, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(Studio.secondary)
+            }
+          }
+          .padding(.bottom, 6)
+        }
+        .frame(maxWidth: .infinity)
+      }
+    }
+  }
+
+  private func metricRow<Value: View>(_ title: String, @ViewBuilder value: () -> Value) -> some View
+  {
+    HStack {
+      Text(title)
+        .font(.system(size: 12.5))
+        .foregroundStyle(Studio.secondary)
+      Spacer()
+      value()
+    }
+    .padding(.horizontal, 16)
+    .frame(height: 32)
+  }
+
+  private func issueBanner(_ issue: DeviceIssue) -> some View {
+    HStack(alignment: .top, spacing: 10) {
+      TablerIcon(glyph: .alertTriangle, size: 16)
+        .foregroundStyle(Studio.amber)
+        .padding(.top, 1)
+      VStack(alignment: .leading, spacing: 3) {
+        Text(issue.title(lang))
+          .font(.system(size: 12.5, weight: .semibold))
+          .foregroundStyle(Studio.amberText)
+        Text(issue.advice(lang))
+          .font(.system(size: 11.5))
+          .foregroundStyle(Studio.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      Spacer(minLength: 0)
+    }
+    .padding(12)
+    .background(
+      Studio.amberSoft,
+      in: RoundedRectangle(cornerRadius: Studio.Radius.card, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: Studio.Radius.card, style: .continuous)
+        .strokeBorder(Studio.amberBorder, lineWidth: 1))
+  }
+
+  private var usbDiagnosticsSection: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      SectionHeading(title: lang.text("USB 接口诊断", "USB Interface Diagnostics"))
+      GroupedCard {
+        HStack(spacing: 8) {
+          StatusPill(
+            text: lang.text("USB 音频", "USB Audio"),
+            tone: health.usbAudio ? .green : (health.attached ? .amber : .muted))
+          StatusPill(
+            text: lang.text("HID 按键", "HID Keys"),
+            tone: health.hidButtons ? .green : (health.attached ? .amber : .muted))
+          StatusPill(
+            text: lang.text("DJI 控制", "DJI Ctrl"),
+            tone: health.djiControl ? .green : .muted)
+          StatusPill(
+            text: lang.text("声道兼容", "Channel"),
+            tone: health.attached ? (health.channelCompatible ? .green : .amber) : .muted)
+          Spacer()
+          Text(
+            health.allReady
+              ? lang.text("全部就绪", "All Ready")
+              : (model.issue?.title(lang) ?? lang.text("等待接收器", "Waiting"))
+          )
+          .font(.system(size: 12, weight: .medium))
+          .foregroundStyle(
+            health.allReady ? Studio.green : (model.issue != nil ? Studio.amber : Studio.tertiary))
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 52)
+      }
+    }
+  }
+
+  private var audioInputSection: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      SectionHeading(title: lang.text("音频输入", "Audio Input"))
+      GroupedCard {
+        FormRow(
+          title: lang.text("发射器连上时自动切换麦克风", "Auto-Switch Mic on Transmitter Connect"),
+          showsDivider: true
+        ) {
+          Toggle(
+            "",
+            isOn: Binding(get: { model.selectsMic }, set: { model.setSelectsMic($0) })
+          )
+          .toggleStyle(.switch)
+          .labelsHidden()
+          .controlSize(.small)
+        }
+
+        FormRow(title: lang.text("当前系统默认输入", "System Default Input"), showsDivider: false) {
+          StatusPill(
+            text: model.currentInputName.isEmpty ? "—" : model.currentInputName,
+            tone: model.currentInputName.isEmpty ? .muted : .blue)
+        }
+      }
+    }
+  }
+
+  private var supportedFamilySection: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      SectionHeading(
+        title: lang.text("支持机型", "Supported Models"),
+        trailing: lang.text("自动识别 DJI USB 接收器", "Auto-detects DJI USB receivers"))
+      // Concentric: Card R=14 -> pad 6 -> Active Tile R=8 (8 + 6 = 14 EXACT)
+      GroupedCard {
+        HStack(spacing: 4) {
+          ForEach(MicModel.allCases) { item in
+            let selected = item == model.displayedModel
+            Button {
+              model.selectModel(item)
+            } label: {
+              HStack(spacing: 4) {
+                if let img = ModelPosterCache.restImage(for: item) {
+                  Image(nsImage: img)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 30, height: 28)
+                }
+                Text(verbatim: item.shortTitle)
+                  .font(.system(size: 11.5, weight: .medium))
+                  .foregroundStyle(selected ? Studio.blue : Studio.secondary)
+                  .lineLimit(1)
+              }
+              .frame(maxWidth: .infinity)
+              .frame(height: 44)
+              .background(
+                selected ? Studio.accentSoft : Color.clear,
+                in: RoundedRectangle(cornerRadius: Studio.Radius.tile, style: .continuous))
+              .overlay(
+                RoundedRectangle(cornerRadius: Studio.Radius.tile, style: .continuous)
+                  .strokeBorder(selected ? Studio.accentBorder : Color.clear, lineWidth: 1))
+              .contentShape(RoundedRectangle(cornerRadius: Studio.Radius.tile, style: .continuous))
+            }
+            .buttonStyle(.plain)
+          }
+        }
+        .padding(6)
+      }
+    }
+  }
+}
+
+// =========================================================================
+// TAB 5: General & Permissions Pane (Artboard 05)
+// =========================================================================
+
+private struct GeneralPane: View {
+  @ObservedObject var model: AppModel
+  @ObservedObject var journal: DailyJournal
+  let onCheckForUpdates: () -> Void
+  @State private var loginEnabled = LoginItem.status == .enabled
+
+  private var lang: AppLanguage { model.language }
+
+  private var versionText: String {
+    let raw =
+      Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.2.10"
+    return "v\(raw)"
+  }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      PaneHeader(lang.text("通用与权限", "General"))
+
+      ScrollView {
+        VStack(alignment: .leading, spacing: 20) {
+          startupSection
+          permissionsSection
+          aboutSection
+        }
+        .padding(.horizontal, Studio.contentPadding)
+        .padding(.vertical, 22)
+      }
+    }
+    .onAppear {
+      loginEnabled = LoginItem.status == .enabled
+      model.refresh()
+    }
+  }
+
+  private var startupSection: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      SectionHeading(title: lang.text("启动与外观", "Startup & Appearance"))
+      GroupedCard {
+        FormRow(title: LoginItem.title(lang), height: 48, showsDivider: true) {
+          Toggle(
+            "",
+            isOn: Binding(
+              get: { model.preview ? true : loginEnabled },
+              set: { _ in
+                guard !model.preview else { return }
+                LoginItem.toggle(lang)
+                loginEnabled = LoginItem.status == .enabled
+              })
+          )
+          .toggleStyle(.switch)
+          .labelsHidden()
+          .controlSize(.small)
+        }
+
+        FormRow(
+          title: lang.text("启动后自动开始监听", "Start Listening on Launch"),
+          height: 48, showsDivider: true
+        ) {
+          Toggle(
+            "",
+            isOn: Binding(get: { model.listensOnLaunch }, set: { model.setListensOnLaunch($0) })
+          )
+          .toggleStyle(.switch)
+          .labelsHidden()
+          .controlSize(.small)
+        }
+
+        FormRow(title: lang.text("语言", "Language"), height: 48, showsDivider: false) {
+          Picker(
+            "",
+            selection: Binding(get: { model.language }, set: { model.setLanguage($0) })
+          ) {
+            Text(verbatim: "中文").tag(AppLanguage.chinese)
+            Text(verbatim: "English").tag(AppLanguage.english)
+          }
+          .labelsHidden()
+          .pickerStyle(.segmented)
+          .frame(width: 140)
+        }
+      }
+    }
+  }
+
+  private var permissionsSection: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      SectionHeading(title: lang.text("系统权限", "System Permissions"))
+      GroupedCard {
+        permissionRow(
+          title: lang.text("辅助功能", "Accessibility"),
+          granted: model.preview ? true : model.trusted,
+          showsDivider: true,
+          action: { model.requestAccessibility() })
+
+        permissionRow(
+          title: lang.text("输入监控", "Input Monitoring"),
+          granted: model.preview ? true : model.monitored,
+          showsDivider: true,
+          action: { model.requestInputMonitoring() })
+
+        permissionRow(
+          title: lang.text("麦克风", "Microphone"),
+          granted: model.preview ? false : journal.micAuthorized,
+          showsDivider: true,
+          action: { journal.requestMicrophoneAccess() })
+
+        systemAudioPermissionRow
+      }
+    }
+  }
+
+  private var systemAudioPermissionRow: some View {
+    let state = model.preview ? SystemAudioState.receivingAudio : journal.systemAudioState
+    let badge: (String, StatusTone, Bool) = {
+      switch state {
+      case .receivingAudio:
+        return (lang.text("已允许", "Allowed"), .green, true)
+      case .failed:
+        return (lang.text("需授权", "Needs Access"), .amber, true)
+      case .active:
+        return (lang.text("监听中", "Active"), .violet, true)
+      case .inactive:
+        return (lang.text("按需授权", "On Demand"), .muted, false)
+      }
+    }()
+    return FormRow(title: lang.text("系统音频录制", "System Audio Recording"), height: 48, showsDivider: false) {
+      HStack(spacing: 10) {
+        StatusPill(text: badge.0, tone: badge.1, filledDot: badge.2)
+        if state != .receivingAudio {
+          Button(lang.text("系统设置…", "Settings…")) {
+            journal.openSystemAudioPrivacySettings()
+          }
+          .buttonStyle(VibeButtonStyle(prominent: state != .inactive && state != .active, height: 28))
+          .disabled(model.recording)
+        }
+      }
+    }
+  }
+
+  private func permissionRow(
+    title: String, granted: Bool, showsDivider: Bool, action: @escaping () -> Void
+  ) -> some View {
+    FormRow(title: title, height: 48, showsDivider: showsDivider) {
+      HStack(spacing: 10) {
+        StatusPill(
+          text: granted ? lang.text("已允许", "Allowed") : lang.text("未授权", "Not Allowed"),
+          tone: granted ? .green : .amber)
+        if !granted {
+          Button(lang.text("允许访问…", "Allow…"), action: action)
+            .buttonStyle(VibeButtonStyle(prominent: true, height: 28))
+            .disabled(model.recording)
+        }
+      }
+    }
+  }
+
+  private var aboutSection: some View {
+    VStack(alignment: .leading, spacing: 8) {
+      SectionHeading(title: lang.text("关于", "About"))
+      GroupedCard {
+        HStack(spacing: 10) {
+          Text(verbatim: "VibeMic")
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(Studio.white)
+          Text(verbatim: versionText)
+            .font(.system(size: 12, design: .monospaced))
+            .foregroundStyle(Studio.secondary)
+          Spacer()
+          Button(lang.text("检查更新…", "Check for Updates…"), action: onCheckForUpdates)
+            .buttonStyle(VibeButtonStyle(height: 28))
+            .disabled(model.preview)
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 52)
+      }
     }
   }
 }

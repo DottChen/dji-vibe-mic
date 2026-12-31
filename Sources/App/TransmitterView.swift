@@ -198,7 +198,7 @@ struct TransmitterView: View {
         .position(x: 156, y: 409)
       }
     }
-    .frame(width: Studio.stageWidth, height: Studio.size.height)
+    .frame(width: 312, height: 456)
     .clipped()
   }
 

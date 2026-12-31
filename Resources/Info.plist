@@ -5,9 +5,9 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Vibe Mic 3</string>
+	<string>VibeMic</string>
 	<key>CFBundleExecutable</key>
-	<string>VibeMic3</string>
+	<string>VibeMic</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon.icns</string>
 	<key>CFBundleIdentifier</key>
@@ -15,13 +15,13 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Vibe Mic 3</string>
+	<string>VibeMic</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.2.10</string>
+	<string>0.3.0</string>
 	<key>CFBundleVersion</key>
-	<string>10</string>
+	<string>11</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>LSMultipleInstancesProhibited</key>
@@ -29,8 +29,14 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAccessibilityUsageDescription</key>
-	<string>Vibe Mic 3 checks keyboard focus and sends shortcuts when you press a microphone button.</string>
+	<string>VibeMic checks keyboard focus and sends shortcuts when you press a microphone button.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>VibeMic captures human speech from system audio (such as meetings and calls) when system audio recording is enabled.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>VibeMic records voice-only daily audio from DJI Wireless Mic Rx when daily recording is enabled.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>VibeMic transcribes your daily voice recordings on-device into daily Markdown notes.</string>
 </dict>
 </plist>

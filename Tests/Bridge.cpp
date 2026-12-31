@@ -52,8 +52,10 @@ static Bytes status() {
     receiver[1]=(2<<5)|0x10; // battery code 2, charging
     add(1,0,Bytes(12,fake.rxMarker));
     add(3,0,receiver);
-    add(1,fake.mask,Bytes(12,fake.txMarker));
-    add(2,fake.mask,tx);
+    if (fake.mask) {
+        add(1,fake.mask,Bytes(12,fake.txMarker));
+        add(2,fake.mask,tx);
+    }
     b[12]=b.size()-14;
     seal(b);
     if (fake.corrupt) b.back()^=1;
@@ -234,5 +236,26 @@ int main(){
     fake.recording=true; fake.reject=true;
     assert(nextPower()==ReturnKey && restoreMic()==HardwareError);
     assert(fake.writes==1 && fake.recording && !fake.alt);
-    puts("PASS offline USB discovery, all four TX slots, native behavior, retry and safety checks");
+    fake=Fixture{};
+    assert(connectMic()==Ready);
+    fake.mask=0;
+    assert(nextPower()==Interrupted && !transmitterStatus(1).known && receiverStatus().known);
+    disconnectMic();
+
+    // Read-only monitor tracks receiver and transmitter presence with zero USB writes.
+    fake=Fixture{}; fake.mask=0;
+    assert(connectMonitor()==Ready && receiverStatus().known && !transmitterStatus(1).known);
+    assert(pollMonitor()==Waiting && !transmitterStatus(1).known && fake.writes==0);
+    fake.mask=1; fake.recording=true;
+    assert(pollMonitor()==Waiting && transmitterStatus(1).known && transmitterStatus(1).recording);
+    assert(fake.writes==0);
+    fake.mask=0;
+    assert(pollMonitor()==Waiting && !transmitterStatus(1).known && fake.writes==0);
+    fake.receivers=0; TestClock::tick+=std::chrono::seconds(2);
+    assert(pollMonitor()==Interrupted && fake.writes==0);
+    disconnectMic();
+    fake=Fixture{}; fake.receivers=2;
+    assert(connectMonitor()==WrongDevice && fake.writes==0);
+
+    puts("PASS offline USB discovery, all four TX slots, native behavior, monitor, retry and safety checks");
 }

@@ -1,1 +1,4 @@
-"NSAccessibilityUsageDescription" = "按下麦克风按键时，Vibe Mic 3 会检查键盘焦点并发送快捷键。";
+"NSAccessibilityUsageDescription" = "按下麦克风按键时，VibeMic 会检查键盘焦点并发送快捷键。";
+"NSMicrophoneUsageDescription" = "开启每日录音后，VibeMic 会从 DJI 接收器录制人声并跳过静音。";
+"NSAudioCaptureUsageDescription" = "开启同时录制电脑音频后，VibeMic 会录制电脑播放的人声（如会议对方发言）并过滤纯音乐与静音。";
+"NSSpeechRecognitionUsageDescription" = "VibeMic 在本机离线将每日录音转录为文字并整理成 Markdown。";

@@ -46,6 +46,35 @@ struct BindingChecks {
         precondition(!bindings.assign(ctrlOpt, to: .send))
         precondition(bindings.assign(Shortcut(61), to: .send))
         precondition(!bindings.enabled(.send))
+
+        // Full left/right modifier distinction, F-keys, numbers, numpad, and Fn combos.
+        let leftCmdZ = Shortcut(6, sided: .leftCommand)
+        let rightCmdZ = Shortcut(6, sided: .rightCommand)
+        precondition(leftCmdZ.valid && rightCmdZ.valid && leftCmdZ != rightCmdZ)
+        precondition(leftCmdZ.strokes.map(\.key) == [55, 6, 6, 55])
+        precondition(rightCmdZ.strokes.map(\.key) == [54, 6, 6, 54])
+        precondition(rightCmdZ.strokes[0].deviceBits == 0x0010)
+        precondition(leftCmdZ.strokes[0].deviceBits == 0x0008)
+
+        let lrChord = Shortcut.modifierChord(sided: [.leftControl, .rightOption])
+        precondition(lrChord.valid && lrChord.isModifierChord)
+        precondition(lrChord.strokes.map(\.key) == [59, 61, 61, 59])
+        precondition(lrChord.strokes[1].deviceBits == (0x0001 | 0x0040))
+
+        let bothShifts = Shortcut.modifierChord(sided: [.leftShift, .rightShift])
+        precondition(bothShifts.valid && bothShifts.strokes.map(\.key) == [56, 60, 60, 56])
+        precondition(bothShifts.strokes[2].flags == .maskShift && bothShifts.strokes[2].deviceBits == 0x0002)
+        precondition(bothShifts.strokes[3].flags.isEmpty && bothShifts.strokes[3].deviceBits == 0)
+
+        let fnSpace = Shortcut(49, sided: .fn)
+        let rightCtrl1 = Shortcut(18, sided: .rightControl)
+        let f5Key = Shortcut(96)
+        let numpad1 = Shortcut(83)
+        precondition(fnSpace.valid && rightCtrl1.valid && f5Key.valid && numpad1.valid)
+        precondition(bindings.assign(rightCmdZ, to: .undo))
+        precondition(bindings.assign(leftCmdZ, to: .send))
+        precondition(bindings.assign(lrChord, to: .dictate))
+
         bindings.save(to: defaults)
         precondition(Bindings.load(from: defaults) == bindings)
 

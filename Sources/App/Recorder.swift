@@ -2,255 +2,379 @@ import AppKit
 import RemoteCore
 import SwiftUI
 
+/// Physical keyboard keycap shortcut recorder (individual keycap blocks inspired by Misakago/dji-vibe-mic).
 struct ShortcutRecorder: NSViewRepresentable {
-    let shortcut: Shortcut
-    let language: AppLanguage
-    var lit = false
-    let onChange: (Shortcut) -> Bool
-    let onRecording: (Bool) -> Void
+  let shortcut: Shortcut
+  let language: AppLanguage
+  var lit = false
+  let onChange: (Shortcut) -> Bool
+  let onRecording: (Bool) -> Void
 
-    func makeNSView(context: Context) -> RecorderButton {
-        let button = RecorderButton(frame: .zero)
-        button.isBordered = false
-        button.focusRingType = .exterior
-        button.target = button
-        button.action = #selector(RecorderButton.toggleRecording)
-        button.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        return button
+  func makeNSView(context: Context) -> RecorderButton {
+    let button = RecorderButton(frame: .zero)
+    button.isBordered = false
+    button.focusRingType = .exterior
+    button.target = button
+    button.action = #selector(RecorderButton.toggleRecording)
+    button.setContentHuggingPriority(.required, for: .horizontal)
+    return button
+  }
+
+  func updateNSView(_ button: RecorderButton, context: Context) {
+    button.config = self
+    button.isEnabled = context.environment.isEnabled
+    if !button.isEnabled { button.stop() }
+    button.updateLabel()
+  }
+
+  static func dismantleNSView(_ button: RecorderButton, coordinator: ()) { button.stop() }
+
+  final class RecorderButton: NSButton {
+    var config: ShortcutRecorder?
+    private var monitor: Any?
+    private var heldSided: SidedModifiers = []
+    private var peakSided: SidedModifiers = []
+    private var chordAborted = false
+    private enum Issue { case missingModifier, conflict }
+    private var issue: Issue?
+
+    override var acceptsFirstResponder: Bool { true }
+    override var intrinsicContentSize: NSSize { NSSize(width: 196, height: 30) }
+
+    override func drawFocusRingMask() {
+      NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
     }
 
-    func updateNSView(_ button: RecorderButton, context: Context) {
-        button.config = self
-        button.isEnabled = context.environment.isEnabled
-        if !button.isEnabled { button.stop() }
-        button.updateLabel()
+    override func draw(_ dirtyRect: NSRect) {
+      guard let config else { return }
+      let recording = monitor != nil
+      if recording {
+        drawRecordingState()
+      } else {
+        drawKeycapBlocks(config.shortcut.keycaps(in: config.language), lit: config.lit)
+      }
     }
 
-    static func dismantleNSView(_ button: RecorderButton, coordinator: ()) { button.stop() }
+    private func drawRecordingState() {
+      let rect = bounds.insetBy(dx: 0.75, dy: 1.0)
+      let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
+      NSColor(srgbRed: 0.110, green: 0.188, blue: 0.290, alpha: 1).setFill()
+      path.fill()
+      let stroke =
+        issue != nil
+        ? NSColor(srgbRed: 0.941, green: 0.643, blue: 0.294, alpha: 1)
+        : NSColor(srgbRed: 0.294, green: 0.592, blue: 0.973, alpha: 1)
+      stroke.setStroke()
+      path.lineWidth = 1.4
+      path.stroke()
 
-    final class RecorderButton: NSButton {
-        var config: ShortcutRecorder?
-        private var monitor: Any?
-        private var candidate: UInt16?
-        private var chord: CGEventFlags = []
-        private var chordAborted = false
-        private var fnHeld = false
-        private enum Issue { case fnOnly, missingModifier, conflict }
-        private var issue: Issue?
-        override var acceptsFirstResponder: Bool { true }
-        override var intrinsicContentSize: NSSize { NSSize(width: 112, height: 32) }
+      let label = title as NSString
+      let font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+      let attrs: [NSAttributedString.Key: Any] = [
+        .font: font,
+        .foregroundColor: issue != nil
+          ? NSColor(srgbRed: 0.957, green: 0.761, blue: 0.502, alpha: 1)
+          : NSColor(srgbRed: 0.361, green: 0.643, blue: 1.0, alpha: 1),
+      ]
+      let size = label.size(withAttributes: attrs)
+      let pt = NSPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2)
+      label.draw(at: pt, withAttributes: attrs)
+    }
 
-        override func drawFocusRingMask() {
-            NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
-        }
+    private func drawKeycapBlocks(_ caps: [String], lit: Bool) {
+      guard !caps.isEmpty else { return }
+      let capH: CGFloat = 27
+      let depthOffset: CGFloat = 1.5
+      let gap: CGFloat = 5
+      let radius: CGFloat = 6
+      let pressedShift: CGFloat = isHighlighted ? (isFlipped ? 1 : -1) : 0
+      let disabled = !isEnabled
 
-        override func draw(_ dirtyRect: NSRect) {
-            let pressed = isHighlighted
-            let recording = monitor != nil
-            let lit = config?.lit == true
-            let edge: CGFloat = recording ? 1.5 : 1
-            let inset = edge / 2
-            let face = NSBezierPath(
-                roundedRect: bounds.insetBy(dx: inset, dy: inset),
-                xRadius: 8 - inset, yRadius: 8 - inset)
-            let top =
-                lit
-                ? NSColor(srgbRed: 0.17, green: 0.25, blue: 0.31, alpha: 1)
-                : NSColor(srgbRed: 0.21, green: 0.22, blue: 0.24, alpha: 1)
-            let bottom =
-                lit
-                ? NSColor(srgbRed: 0.11, green: 0.18, blue: 0.24, alpha: 1)
-                : NSColor(srgbRed: 0.155, green: 0.16, blue: 0.18, alpha: 1)
-            NSGradient(starting: top, ending: bottom)?.draw(
-                in: face, angle: pressed == isFlipped ? -90 : 90)
-            let blue = NSColor(srgbRed: 0.27, green: 0.65, blue: 1, alpha: 1)
-            let light = NSColor(srgbRed: 0.486, green: 0.788, blue: 1, alpha: 1)
-            (recording ? blue : lit ? light : NSColor.white.withAlphaComponent(0.19)).setStroke()
-            face.lineWidth = edge
-            face.stroke()
+      func capWidth(_ key: String) -> CGFloat {
+        if key.count == 1 { return 28 }
+        if key.count == 2 { return 34 }
+        return max(38, CGFloat(key.count) * 8 + 14)
+      }
 
-            let label = title as NSString
-            var style: [NSAttributedString.Key: Any] = [
-                .foregroundColor: NSColor.white.withAlphaComponent(isEnabled ? 1 : 0.5)
-            ]
-            let width = max(1, bounds.width - 12)
-            var size = NSSize.zero
-            for pointSize in stride(from: recording ? 13 : 14, through: 12, by: -1) {
-                style[.font] = NSFont.systemFont(ofSize: CGFloat(pointSize), weight: .medium)
-                size = label.size(withAttributes: style)
-                if size.width <= width { break }
+      let rawWidths = caps.map(capWidth)
+      let rawTotal = rawWidths.reduce(0, +) + gap * CGFloat(max(0, caps.count - 1))
+      let available = max(1, bounds.width - 2)
+      let scaleX = min(1, available / max(1, rawTotal))
+      let scaledTotal = rawTotal * scaleX
+
+      // Right-align keycap group cleanly next to the row toggle switch.
+      var x = bounds.maxX - scaledTotal
+      let topY = round((bounds.height - (capH + depthOffset)) / 2)
+
+      let depthColor = NSColor(srgbRed: 0.078, green: 0.082, blue: 0.098, alpha: disabled ? 0.30 : 0.88)
+      let faceFill =
+        disabled
+        ? NSColor(srgbRed: 0.149, green: 0.157, blue: 0.184, alpha: 1)
+        : lit
+          ? NSColor(srgbRed: 0.110, green: 0.188, blue: 0.290, alpha: 1)
+          : NSColor(srgbRed: 0.180, green: 0.188, blue: 0.220, alpha: 1)
+      let borderColor =
+        disabled
+        ? NSColor(srgbRed: 0.204, green: 0.212, blue: 0.251, alpha: 1)
+        : lit
+          ? NSColor(srgbRed: 0.294, green: 0.592, blue: 0.973, alpha: 1)
+          : NSColor(srgbRed: 0.267, green: 0.278, blue: 0.329, alpha: 1)
+      let textColor =
+        disabled
+        ? NSColor(srgbRed: 0.357, green: 0.373, blue: 0.420, alpha: 1)
+        : lit
+          ? NSColor(srgbRed: 0.361, green: 0.643, blue: 1.0, alpha: 1)
+          : NSColor(srgbRed: 0.949, green: 0.953, blue: 0.961, alpha: 1)
+
+      for (idx, key) in caps.enumerated() {
+        let kw = rawWidths[idx] * scaleX
+        // Bottom keycap depth lip
+        let depthRect = NSRect(
+          x: x, y: isFlipped ? topY + depthOffset : topY,
+          width: kw, height: capH)
+        let depthPath = NSBezierPath(roundedRect: depthRect, xRadius: radius, yRadius: radius)
+        depthColor.setFill()
+        depthPath.fill()
+
+        // Raised tactile keycap face
+        let faceY = (isFlipped ? topY : topY + depthOffset) + pressedShift
+        let faceRect = NSRect(x: x, y: faceY, width: kw, height: capH).insetBy(dx: 0.5, dy: 0.5)
+        let facePath = NSBezierPath(
+          roundedRect: faceRect, xRadius: radius - 0.5, yRadius: radius - 0.5)
+        faceFill.setFill()
+        facePath.fill()
+        borderColor.setStroke()
+        facePath.lineWidth = lit ? 1.25 : 1.0
+        facePath.stroke()
+
+        let baseSize: CGFloat = key.count > 1 ? 11.5 : 13
+        let roundedDesc = NSFont.systemFont(ofSize: baseSize, weight: .medium)
+          .fontDescriptor.withDesign(.rounded)
+        let font =
+          roundedDesc.flatMap { NSFont(descriptor: $0, size: baseSize) }
+          ?? NSFont.systemFont(ofSize: baseSize, weight: .medium)
+        let attrs: [NSAttributedString.Key: Any] = [
+          .font: font,
+          .foregroundColor: textColor,
+        ]
+        let nsKey = key as NSString
+        let textSize = nsKey.size(withAttributes: attrs)
+        let tx = faceRect.midX - textSize.width / 2
+        let ty = faceRect.midY - textSize.height / 2
+        nsKey.draw(at: NSPoint(x: tx, y: ty), withAttributes: attrs)
+
+        x += kw + gap * scaleX
+      }
+    }
+
+    func updateLabel() {
+      guard let config else { return }
+      let language = config.language
+      if monitor != nil {
+        if let issue {
+          title =
+            switch issue {
+            case .missingModifier: language.text("字母/数字键请搭配修饰键", "Add modifier key")
+            case .conflict: language.text("快捷键已占用", "Already used")
             }
-            NSGraphicsContext.saveGraphicsState()
-            defer { NSGraphicsContext.restoreGraphicsState() }
-            let transform = NSAffineTransform()
-            transform.translateX(by: bounds.midX, yBy: bounds.midY + (pressed ? (isFlipped ? 1 : -1) : 0))
-            transform.scaleX(by: min(1, width / max(1, size.width)), yBy: 1)
-            transform.concat()
-            label.draw(at: NSPoint(x: -size.width / 2, y: -size.height / 2), withAttributes: style)
+        } else if !heldSided.isEmpty {
+          let preview = liveSidedPreview(heldSided, in: language)
+          title = preview + "…"
+        } else {
+          title = language.text("按下快捷键…", "Press keys…")
+        }
+        setAccessibilityLabel(title)
+        toolTip = language.text("按 Esc 取消录制", "Press Esc to cancel.")
+      } else {
+        title = config.shortcut.keycaps(in: language).joined()
+        let spoken = config.shortcut.spoken(in: language)
+        setAccessibilityLabel(
+          language.text("修改快捷键，当前为\(spoken)", "Change shortcut, currently \(spoken)"))
+        toolTip = language.text(
+          "点按后录入任意快捷键：支持区分左/右 ⌘⌥⌃⇧、Fn、功能键、数字键及多键组合",
+          "Click to record any shortcut: supports Left/Right ⌘⌥⌃⇧, Fn, F-keys, numbers, and multi-key combos.")
+      }
+      setAccessibilityHelp(toolTip)
+      needsDisplay = true
+    }
+
+    private func liveSidedPreview(_ sided: SidedModifiers, in language: AppLanguage) -> String {
+      sided.activeSpecs.map { spec in
+        if spec.bit == .fn { return "fn" }
+        let side = spec.isRight ? language.text("右", "R") : language.text("左", "L")
+        let sym: String
+        switch spec.keyCode {
+        case 54, 55: sym = "⌘"
+        case 56, 60: sym = "⇧"
+        case 58, 61: sym = "⌥"
+        default: sym = "⌃"
+        }
+        return side + sym
+      }.joined(separator: " ")
+    }
+
+    @objc func toggleRecording() {
+      if monitor != nil {
+        stop()
+        return
+      }
+      guard let window, window.isKeyWindow, window.makeFirstResponder(self) else { return }
+      monitor = NSEvent.addLocalMonitorForEvents(
+        matching: [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+      ) { [weak self] event in
+        guard let self, self.monitor != nil else { return event }
+        guard let window = self.window, window.isKeyWindow,
+          window.firstResponder === self, event.window === window
+        else {
+          self.stop()
+          return event
+        }
+        if event.type == .keyDown || event.type == .flagsChanged {
+          self.record(event)
+          return nil
+        }
+        if event.type != .leftMouseDown
+          || !self.bounds.contains(self.convert(event.locationInWindow, from: nil))
+        {
+          self.stop()
+        }
+        return event
+      }
+      guard monitor != nil else { return }
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(windowResigned(_:)), name: NSWindow.didResignKeyNotification,
+        object: window)
+      updateLabel()
+      config?.onRecording(true)
+    }
+
+    override func resignFirstResponder() -> Bool {
+      guard super.resignFirstResponder() else { return false }
+      stop(clearFocus: false)
+      return true
+    }
+
+    @objc private func windowResigned(_ notification: Notification) { stop() }
+
+    func stop(clearFocus: Bool = true) {
+      guard let monitor else { return }
+      NSEvent.removeMonitor(monitor)
+      NotificationCenter.default.removeObserver(
+        self, name: NSWindow.didResignKeyNotification, object: nil)
+      self.monitor = nil
+      heldSided = []
+      peakSided = []
+      chordAborted = false
+      issue = nil
+      updateLabel()
+      if clearFocus, let window, window.firstResponder === self {
+        window.makeFirstResponder(nil)
+      }
+      config?.onRecording(false)
+    }
+
+    private func rawEventFlags(from event: NSEvent) -> UInt64 {
+      if let cg = event.cgEvent {
+        return cg.flags.rawValue
+      }
+      return UInt64(event.modifierFlags.rawValue)
+    }
+
+    private func record(_ event: NSEvent) {
+      let rawFlags = rawEventFlags(from: event)
+      let key = event.keyCode
+      issue = nil
+
+      if event.type == .keyDown {
+        guard !event.isARepeat else { return }
+
+        // Combine physically tracked left/right modifiers with any modifiers already held before click.
+        var activeSided = heldSided
+        let eventSided = SidedModifiers.fromRawEventFlags(rawFlags)
+        // Reconcile any modifier family present on the keyDown event that wasn't tracked yet.
+        let families: [(SidedModifiers, SidedModifiers)] = [
+          (.leftControl, .rightControl),
+          (.leftOption, .rightOption),
+          (.leftShift, .rightShift),
+          (.leftCommand, .rightCommand),
+        ]
+        for (left, right) in families {
+          let pair: SidedModifiers = [left, right]
+          if activeSided.intersection(pair).isEmpty {
+            activeSided.formUnion(eventSided.intersection(pair))
+          }
+        }
+        // macOS automatically sets `.maskSecondaryFn` on F1–F20 and arrow/navigation keys;
+        // strip implicit Fn there so pressing Fn+F5 on a MacBook records clean `F5`.
+        if Shortcut.implicitFnKeyCodes.contains(key) {
+          activeSided.remove(.fn)
+        } else if eventSided.contains(.fn) {
+          activeSided.insert(.fn)
         }
 
-        func updateLabel() {
-            guard let config else { return }
-            let language = config.language
-            if monitor != nil {
-                title =
-                    switch issue {
-                    case .fnOnly: language.text("单独按 Fn", "Use Fn alone")
-                    case .missingModifier: language.text("请加修饰键", "Add a modifier")
-                    case .conflict: language.text("快捷键已占用", "Already in use")
-                    case nil: language.text("按下快捷键…", "Press keys…")
-                    }
-                setAccessibilityLabel(title)
-                toolTip = language.text("按 Esc 取消录制", "Press Esc to cancel.")
-            } else {
-                title = config.shortcut.keycaps(in: language).joined()
-                let spoken = config.shortcut.spoken(in: language)
-                setAccessibilityLabel(language.text("修改快捷键，当前为\(spoken)", "Change shortcut, currently \(spoken)"))
-                toolTip = language.text(
-                    "点按后输入快捷键，也可按 Fn 或 ⌃⌥ 等修饰键组合",
-                    "Click to record a shortcut, single modifier such as Fn, or modifier combo such as ⌃⌥.")
-            }
-            setAccessibilityHelp(toolTip)
-            needsDisplay = true
+        // Bare Esc cancels recording; Esc with modifiers (e.g. ⌘Esc / ⌥Esc) is recordable.
+        if key == 53 && activeSided.isEmpty {
+          stop()
+          return
         }
 
-        @objc func toggleRecording() {
-            if monitor != nil {
-                stop()
-                return
-            }
-            guard let window, window.isKeyWindow, window.makeFirstResponder(self) else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(
-                matching: [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]
-            ) { [weak self] event in
-                guard let self, self.monitor != nil else { return event }
-                guard let window = self.window, window.isKeyWindow,
-                    window.firstResponder === self, event.window === window
-                else {
-                    self.stop()
-                    return event
-                }
-                if event.type == .keyDown || event.type == .flagsChanged {
-                    self.record(event)
-                    return nil
-                }
-                if event.type != .leftMouseDown
-                    || !self.bounds.contains(self.convert(event.locationInWindow, from: nil))
-                {
-                    self.stop()
-                }
-                return event
-            }
-            guard monitor != nil else { return }
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(windowResigned(_:)), name: NSWindow.didResignKeyNotification,
-                object: window)
-            updateLabel()
-            config?.onRecording(true)
+        chordAborted = !heldSided.isEmpty
+        peakSided = []
+
+        if activeSided.isEmpty {
+          commit(Shortcut(key))
+        } else {
+          commit(Shortcut(key, sided: activeSided))
+        }
+      } else if let spec = SidedModifiers.spec(forKeyCode: key) {
+        let isDown: Bool
+        if spec.bit == .fn {
+          isDown = CGEventFlags(rawValue: rawFlags).contains(.maskSecondaryFn)
+        } else if spec.deviceBit != 0 && (rawFlags & 0x207f) != 0 {
+          isDown = (rawFlags & spec.deviceBit) != 0
+        } else {
+          isDown = CGEventFlags(rawValue: rawFlags).contains(spec.flag) && !heldSided.contains(spec.bit)
         }
 
-        override func resignFirstResponder() -> Bool {
-            guard super.resignFirstResponder() else { return false }
-            stop(clearFocus: false)
-            return true
-        }
-
-        @objc private func windowResigned(_ notification: Notification) { stop() }
-
-        func stop(clearFocus: Bool = true) {
-            guard let monitor else { return }
-            NSEvent.removeMonitor(monitor)
-            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
-            self.monitor = nil
-            candidate = nil
-            chord = []
+        if isDown {
+          heldSided.insert(spec.bit)
+          if !chordAborted {
+            peakSided.insert(spec.bit)
+          }
+          updateLabel()
+        } else {
+          heldSided.remove(spec.bit)
+          if heldSided.isEmpty {
+            let captured = peakSided
+            let aborted = chordAborted
+            peakSided = []
             chordAborted = false
-            fnHeld = false
-            issue = nil
-            updateLabel()
-            if clearFocus, let window, window.firstResponder === self {
-                window.makeFirstResponder(nil)
+            guard !aborted, !captured.isEmpty else {
+              updateLabel()
+              return
             }
-            config?.onRecording(false)
-        }
-
-        private func record(_ event: NSEvent) {
-            let flags = CGEventFlags(rawValue: UInt64(event.modifierFlags.rawValue))
-            let key = event.keyCode
-            let active = flags.intersection(Shortcut.mask.union(.maskSecondaryFn))
-            let maskActive = flags.intersection(Shortcut.mask)
-            if event.type == .keyDown {
-                candidate = nil
-                chord = []
-                chordAborted = !active.isEmpty
-                guard !event.isARepeat else { return }
-                if key == 53 && maskActive.isEmpty {
-                    stop()
-                    return
-                }
-                if fnHeld {
-                    issue = .fnOnly
-                    updateLabel()
-                    return
-                }
-                commit(Shortcut(key, flags))
-            } else if let modifier = Shortcut(key).standalone {
-                fnHeld = active.contains(.maskSecondaryFn)
-                if fnHeld && !maskActive.isEmpty {
-                    candidate = nil
-                    chord = []
-                    chordAborted = true
-                    issue = .fnOnly
-                    updateLabel()
-                    return
-                }
-                if active.contains(modifier) {
-                    guard !chordAborted else { return }
-                    if active == modifier && chord.isEmpty {
-                        candidate = key
-                        chord = maskActive
-                    } else if !fnHeld && !maskActive.isEmpty {
-                        candidate = nil
-                        chord.formUnion(maskActive)
-                    } else {
-                        candidate = nil
-                        chord = []
-                        chordAborted = true
-                    }
-                } else if active.isEmpty {
-                    let single = candidate
-                    let combined = chord
-                    let aborted = chordAborted
-                    candidate = nil
-                    chord = []
-                    chordAborted = false
-                    guard !aborted else { return }
-                    if let single, single == key {
-                        commit(Shortcut(single))
-                    } else {
-                        let combo = Shortcut.modifierChord(combined)
-                        if combo.valid { commit(combo) }
-                    }
-                } else if candidate == key {
-                    candidate = nil
-                }
+            if captured.count == 1, let single = captured.activeSpecs.first {
+              commit(Shortcut(single.keyCode))
             } else {
-                candidate = nil
-                chord = []
-                chordAborted = !active.isEmpty
+              commit(Shortcut.modifierChord(sided: captured))
             }
-        }
-
-        private func commit(_ shortcut: Shortcut) {
-            if !shortcut.valid {
-                issue = .missingModifier
-            } else if config?.onChange(shortcut) == true {
-                stop()
-                return
-            } else {
-                issue = .conflict
-            }
+          } else {
             updateLabel()
+          }
         }
+      }
     }
+
+    private func commit(_ shortcut: Shortcut) {
+      if !shortcut.valid {
+        issue = .missingModifier
+      } else if config?.onChange(shortcut) == true {
+        stop()
+        return
+      } else {
+        issue = .conflict
+      }
+      updateLabel()
+    }
+  }
 }

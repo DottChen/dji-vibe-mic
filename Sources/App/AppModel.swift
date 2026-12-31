@@ -5,8 +5,33 @@ import RemoteCore
 
 nonisolated func uptimeMS() -> Int { Int(ProcessInfo.processInfo.systemUptime * 1000) }
 
+enum SidebarTab: String, CaseIterable, Identifiable, Hashable {
+  case shortcuts
+  case daily
+  case ai
+  case device
+  case general
+
+  var id: String { rawValue }
+
+  var isDeviceSection: Bool {
+    self == .device || self == .general
+  }
+
+  func title(_ language: AppLanguage) -> String {
+    switch self {
+    case .shortcuts: language.text("按键控制", "Shortcuts")
+    case .daily: language.text("每日录音", "Daily Journal")
+    case .ai: language.text("转录与总结", "Transcription & Summary")
+    case .device: language.text("设备与音频", "Device & Audio")
+    case .general: language.text("通用与权限", "General")
+    }
+  }
+}
+
 /// A preview never touches permissions, user bindings, USB or keyboard output.
 final class AppModel: ObservableObject {
+  @Published var selectedTab: SidebarTab = .shortcuts
   @Published private(set) var bindings: Bindings
   @Published private(set) var running = false
   @Published private(set) var recording = false
@@ -17,25 +42,51 @@ final class AppModel: ObservableObject {
   @Published private(set) var listensOnLaunch: Bool
   @Published private(set) var selectsMic: Bool
   @Published private(set) var telemetry: Telemetry?
+  @Published private(set) var transmitterConnected = false
   @Published private(set) var issue: DeviceIssue?
+  @Published private(set) var interfaceHealth: InterfaceHealth = .empty
+  @Published private(set) var currentInputName: String = ""
+  @Published private(set) var cliStatus: LocalCLIStatus = .sample
+  @Published private(set) var detectedModel: MicModel?
+  @Published var previewModel: MicModel?
   @Published private(set) var lastTrigger: TapAction?
   @Published private(set) var triggerCount: UInt = 0
   @Published private(set) var hardwarePressed: TapAction?
   @Published private(set) var receiverState: DeviceStatus = .idle
   @Published private(set) var powerState: DeviceStatus = .idle
   @Published private var event: LastEvent = .none
+
+  /// Real connected hardware model (falls back to Mic 3 when detached so power-bridge logic works).
+  var hardwareModel: MicModel { detectedModel ?? .mic3 }
+  /// Model displayed in the 3D stage and capability preview (manual preview overrides auto-detect).
+  var displayedModel: MicModel { previewModel ?? detectedModel ?? .mic3 }
+  var isManualPreview: Bool { previewModel != nil }
+  var isAutoDetectedModel: Bool { previewModel == nil && detectedModel != nil }
+
   var receiver: String { issue?.title(language) ?? receiverState.text(in: language) }
   var power: String {
-    issue == .quadChannel && running
+    if !hardwareModel.supportsPowerButtons && detectedModel != nil {
+      return language.text("仅支持 DJI Mic 3", "DJI Mic 3 only")
+    }
+    return issue == .quadChannel && running
       ? language.text("四声道模式下不可用", "Unavailable in four-channel mode")
       : powerState.text(in: language)
   }
   var lastEvent: String { event.text(in: language) }
   var receiverConnected: Bool { receiverState == .connected }
   var powerConnected: Bool { powerState == .connected }
+  var hasPermissionWarning: Bool {
+    !preview
+      && (!trusted || (needsHID && !monitored)
+        || (dailyJournal.config.enabled && !dailyJournal.micAuthorized)
+        || (dailyJournal.config.enabled && dailyJournal.config.captureSystemAudio
+          && dailyJournal.systemAudioError != nil))
+  }
+
   static let listensOnLaunchKey = "listensOnLaunch"
   static let selectsMicKey = "selectsMic"
   let preview: Bool
+  let dailyJournal: DailyJournal
   private let defaults: UserDefaults?
   private var sleeping = false
   private var shuttingDown = false
@@ -44,10 +95,15 @@ final class AppModel: ObservableObject {
   private var nextSend = 0
   private var activityToken: NSObjectProtocol?
   private var suspected: (issue: DeviceIssue, since: Int)?
+  private var currentLoopMode: PowerLoop.Mode?
+  private var txDisconnectWork: DispatchWorkItem?
   private let micInput = MicInput()
   private let loop = PowerLoop()
   private lazy var hid = Receiver(
-    status: { [weak self] in self?.receiverState = $0 },
+    status: { [weak self] status in
+      self?.receiverState = status
+      self?.syncNonMic3AudioPresence()
+    },
     tap: { [weak self] in self?.pair() },
     press: { [weak self] down in self?.hardwarePressed = down ? .dictate : nil })
   static let previousIDs: Set<String> = [
@@ -63,11 +119,20 @@ final class AppModel: ObservableObject {
     bindings = storage.map(Bindings.load(from:)) ?? Bindings()
     listensOnLaunch = storage?.bool(forKey: Self.listensOnLaunchKey) ?? false
     selectsMic = storage?.bool(forKey: Self.selectsMicKey) ?? false
+    dailyJournal = DailyJournal(preview: preview, defaults: storage)
+    dailyJournal.languageProvider = { [weak self] in self?.language ?? .chinese }
+    dailyJournal.onEnableChanged = { [weak self] in self?.reconnect() }
     if preview {
       telemetry = .sample
+      transmitterConnected = true
+      detectedModel = .mic3
+      interfaceHealth = .sampleMic3
+      currentInputName = "Wireless Mic Rx"
+      cliStatus = .sample
       receiverState = .preview
       powerState = .preview
     } else {
+      cliStatus = LocalCLIStatus.probe()
       refresh()
     }
   }
@@ -85,7 +150,49 @@ final class AppModel: ObservableObject {
   func setSelectsMic(_ value: Bool) {
     selectsMic = value
     defaults?.set(value, forKey: Self.selectsMicKey)
-    if !preview { micInput.setEnabled(value) }
+    if !preview {
+      micInput.setEnabled(value)
+      micInput.setTransmitterConnected(transmitterConnected)
+      reconnect()
+    }
+  }
+
+  func selectModel(_ model: MicModel?) {
+    if let model, model == detectedModel {
+      previewModel = nil
+    } else {
+      previewModel = model
+    }
+  }
+
+  func stepModel(_ offset: Int) {
+    let models = MicModel.allCases
+    guard let index = models.firstIndex(of: displayedModel) else { return }
+    let next = models[(index + offset + models.count) % models.count]
+    selectModel(next)
+  }
+
+  func refreshCLIStatus() {
+    guard !preview else { return }
+    cliStatus = LocalCLIStatus.probe()
+  }
+
+  /// Updates live USB interface snapshot + debounced fault diagnosis.
+  func updateInterfaceHealth(_ health: InterfaceHealth, at now: Int = uptimeMS()) {
+    if interfaceHealth != health {
+      interfaceHealth = health
+    }
+    if detectedModel != health.detectedModel {
+      let previouslyAttached = detectedModel != nil
+      detectedModel = health.detectedModel
+      if health.detectedModel != nil && !previouslyAttached {
+        // Real hardware plugged in -> snap back to auto-detected model.
+        previewModel = nil
+      }
+      syncNonMic3AudioPresence()
+      if !preview { reconnect() }
+    }
+    diagnose(health.issue, at: now)
   }
 
   /// Interfaces appear one by one after plugging in, so a fault must last two seconds.
@@ -101,6 +208,9 @@ final class AppModel: ObservableObject {
 
   func updateTelemetry(_ value: Telemetry?) {
     telemetry = value
+    if hardwareModel.supportsTelemetry {
+      updateTransmitterPresence(value?.hasTransmitter == true, immediate: false)
+    }
     let levels = value.map {
       "rx \($0.receiver.text(.english)), tx "
         + $0.transmitters.map { $0.battery.text(.english) }.joined(separator: " | ")
@@ -108,10 +218,50 @@ final class AppModel: ObservableObject {
     mic3Log.notice("Battery: \(levels ?? "none", privacy: .public)")
   }
 
+  /// Non-Mic-3 receivers lack the TX telemetry protocol; follow USB receiver audio presence instead.
+  private func syncNonMic3AudioPresence() {
+    guard !preview, let detected = detectedModel, !detected.supportsTelemetry else { return }
+    let audioReady = interfaceHealth.attached && interfaceHealth.usbAudio
+    updateTransmitterPresence(audioReady, immediate: !audioReady)
+  }
+
+  /// Debounces transmitter disconnect briefly so mode switches or transient USB resets do not
+  /// flap the default microphone or split a live recording.
+  private func updateTransmitterPresence(_ rawConnected: Bool, immediate: Bool) {
+    txDisconnectWork?.cancel()
+    txDisconnectWork = nil
+    if rawConnected {
+      if !transmitterConnected {
+        transmitterConnected = true
+        micInput.setTransmitterConnected(true)
+        dailyJournal.setTransmitterConnected(true)
+      }
+    } else if transmitterConnected {
+      if immediate {
+        transmitterConnected = false
+        micInput.setTransmitterConnected(false)
+        dailyJournal.setTransmitterConnected(false)
+      } else {
+        let work = DispatchWorkItem { [weak self] in
+          MainActor.assumeIsolated {
+            guard let self else { return }
+            if self.hardwareModel.supportsTelemetry, self.telemetry?.hasTransmitter == true { return }
+            self.transmitterConnected = false
+            self.micInput.setTransmitterConnected(false)
+            self.dailyJournal.setTransmitterConnected(false)
+          }
+        }
+        txDisconnectWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5, execute: work)
+      }
+    }
+  }
+
   /// Called once per launch. Never prompts: missing access or a conflict leaves listening paused.
   func startOnLaunch() {
     if !preview && selectsMic { micInput.setEnabled(true) }
     refresh()
+    reconnect()
     guard listensOnLaunch, !running, !conflict, permitted, anyPower || needsHID else { return }
     toggle()
   }
@@ -119,6 +269,10 @@ final class AppModel: ObservableObject {
   var needsHID: Bool { bindings.enabled(.dictate) }
   var anyPower: Bool { bindings.enabled(.send) || bindings.enabled(.undo) }
   var permitted: Bool { trusted && (!needsHID || monitored) }
+  private var needsMonitorOnly: Bool {
+    !preview && !shuttingDown && !sleeping && !conflict && hardwareModel.supportsTelemetry
+      && (selectsMic || dailyJournal.config.enabled || interfaceHealth.attached)
+  }
   private var active: Bool {
     running && !preview && !shuttingDown && !sleeping && !conflict && !recording && permitted
   }
@@ -131,6 +285,10 @@ final class AppModel: ObservableObject {
 
   func refresh() {
     guard !preview, !shuttingDown else { return }
+    let input = MicInput.currentInputName() ?? ""
+    if input != currentInputName { currentInputName = input }
+    dailyJournal.refreshMicAuthorization()
+
     let busy = Self.legacyRunning
     if busy {
       if !conflict || running {
@@ -147,6 +305,14 @@ final class AppModel: ObservableObject {
     trusted = access
     monitored = monitor
     if busy || !permitted { running = false }
+    reconnect()
+  }
+
+  func recheckHardware() {
+    guard !preview else { return }
+    refresh()
+    refreshCLIStatus()
+    updateInterfaceHealth(DeviceIssue.inspect())
     reconnect()
   }
 
@@ -194,6 +360,7 @@ final class AppModel: ObservableObject {
         return
       }
       guard permitted else {
+        selectedTab = .general
         requestAccess()
         return
       }
@@ -254,36 +421,66 @@ final class AppModel: ObservableObject {
     shuttingDown = true
     running = false
     reconnect()
-    loop.drain(done)
+    dailyJournal.shutdown { [weak self] in
+      guard let self else {
+        done()
+        return
+      }
+      self.loop.drain(done)
+    }
   }
 
   private func reconnect() {
     guard !preview else { return }
     pending = nil
     hardwarePressed = nil
-    loop.stop()
     hid.stop()
-    guard active else {
-      if let token = activityToken {
-        ProcessInfo.processInfo.endActivity(token)
-        activityToken = nil
+
+    let powerSupported = hardwareModel.supportsPowerButtons
+    let desiredLoopMode: PowerLoop.Mode? =
+      if active && anyPower && powerSupported {
+        .buttons
+      } else if needsMonitorOnly {
+        .monitor
+      } else {
+        nil
       }
+
+    if active || desiredLoopMode != nil {
+      if activityToken == nil {
+        activityToken = ProcessInfo.processInfo.beginActivity(
+          options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+          reason: "Listening to DJI microphone"
+        )
+      }
+    } else if let token = activityToken {
+      ProcessInfo.processInfo.endActivity(token)
+      activityToken = nil
+    }
+
+    if active {
+      receiverState = needsHID ? .waitingForReceiver : .disabled
+      powerState = (anyPower && powerSupported) ? .waitingForTransmitter : .disabled
+      if needsHID { hid.start() }
+    } else {
       let reason: DeviceStatus = conflict ? .conflict : recording ? .recordingShortcut : .paused
       receiverState = reason
       powerState = reason
+    }
+
+    if let mode = desiredLoopMode {
+      if currentLoopMode != mode || mode == .buttons {
+        currentLoopMode = mode
+        loop.start(self, mode: mode)
+      }
+    } else {
+      currentLoopMode = nil
+      loop.stop()
       telemetry = nil
-      return
+      if hardwareModel.supportsTelemetry {
+        updateTransmitterPresence(false, immediate: true)
+      }
     }
-    if activityToken == nil {
-      activityToken = ProcessInfo.processInfo.beginActivity(
-        options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
-        reason: "Listening to DJI Mic 3 buttons"
-      )
-    }
-    receiverState = needsHID ? .waitingForReceiver : .disabled
-    powerState = anyPower ? .waitingForTransmitter : .disabled
-    if needsHID { hid.start() }
-    if anyPower { loop.start(self) } else { telemetry = nil }
   }
 
   func updatePower(_ status: Int32) {
@@ -303,23 +500,36 @@ final class AppModel: ObservableObject {
     }
   }
 
+  private func isGlobalAction(_ action: TapAction, key: Shortcut) -> Bool {
+    if key == Shortcut(36) { return false }
+    return action == .dictate || key.standalone != nil || key.isModifierChord
+      || key.isFunctionKey || key.usesFn
+  }
+
   private func target(_ action: TapAction, at time: Int) -> Focus? {
     guard active, !inMenu, bindings.enabled(action), time >= nextSend else { return nil }
     let key = bindings[action]
+    let global = isGlobalAction(action, key: key)
     return Focus.current(
-      since: time, forFn: key == Shortcut(63), forModifierChord: key.isModifierChord,
+      since: time,
+      forFn: key == Shortcut(63),
+      forModifierChord: key.isModifierChord || key.standalone != nil,
+      forGlobalKey: global,
       forReturn: key == Shortcut(36))
   }
 
   private func post(_ action: TapAction, to focus: Focus?, recheck: Bool = true) {
     let key = bindings[action]
-    guard active, !inMenu, uptimeMS() >= nextSend, focus?.send(key, recheck: recheck) == true else {
+    let global = isGlobalAction(action, key: key)
+    guard active, !inMenu, uptimeMS() >= nextSend,
+      focus?.send(key, isGlobalHotkey: global, recheck: recheck) == true
+    else {
       event = .inputChanged
       return
     }
     if key == Shortcut(63) {
       nextSend = uptimeMS() + 25
-    } else if key.isModifierChord {
+    } else if key.isModifierChord || key.standalone != nil {
       nextSend = uptimeMS() + 20
     }
     didSend(action, key: key)

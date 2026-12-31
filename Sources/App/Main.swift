@@ -13,6 +13,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
   private lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   private var window: NSWindow?
   private var languageObserver: AnyCancellable?
+  private var journalObserver: AnyCancellable?
   private var sessionInactive = false
   private var asleep = false
   private var closing = false
@@ -23,8 +24,19 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
       Self.check()
       return
     }
+    if CommandLine.arguments.contains("--test-daily-pipeline") {
+      Self.checkDailyPipelineEndToEnd()
+      return
+    }
+    if CommandLine.arguments.contains("--test-local-diarizer") {
+      Self.checkLocalDiarizerEndToEnd()
+      return
+    }
     if CommandLine.arguments.contains("--diagnose") {
-      print("issue:", DeviceIssue.scan().map { "\($0)" } ?? "none")
+      let health = DeviceIssue.inspect()
+      print("issue:", health.issue.map { "\($0)" } ?? "none")
+      print("model:", health.detectedModel?.title ?? "unknown")
+      print("usb:", health.usbIDHex)
       let mic = MicInput.receiver()
       print("microphone:", mic == nil ? "not found" : "found")
       print("default input:", mic != nil && mic == MicInput.currentInput() ? "receiver" : "other")
@@ -62,6 +74,9 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
         self.updateIcon()
       }
     }
+    journalObserver = model.dailyJournal.$isCapturing.removeDuplicates().sink { [weak self] _ in
+      DispatchQueue.main.async { [weak self] in self?.updateIcon() }
+    }
     updateIcon()
     if !atLogin { show() }
     guard !preview else { return }
@@ -77,10 +92,11 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
     Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
       MainActor.assumeIsolated {
         MenuApp.delegate.model.refresh()
-        MenuApp.delegate.model.diagnose(DeviceIssue.scan())
+        MenuApp.delegate.model.updateInterfaceHealth(DeviceIssue.inspect())
         MenuApp.delegate.updateIcon()
       }
     }
+    model.updateInterfaceHealth(DeviceIssue.inspect())
     model.startOnLaunch()
     updateIcon()
   }
@@ -99,91 +115,156 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
   }
 
   private func updateIcon() {
-    let symbol = model.running ? "mic.fill" : "pause.circle"
-    item.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Vibe Mic 3")
-    item.button?.toolTip = "Vibe Mic 3\n" + model.receiver + "\n" + model.power
+    let symbol: String
+    if model.issue != nil {
+      symbol = "exclamationmark.triangle.fill"
+    } else if model.dailyJournal.isCapturing {
+      symbol = "record.circle.fill"
+    } else if model.running {
+      symbol = "mic.fill"
+    } else {
+      symbol = "pause.circle"
+    }
+    item.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "VibeMic")
+    let recLine: String = {
+      if model.dailyJournal.isCapturingMic && model.dailyJournal.isCapturingSystemAudio {
+        return "\n" + model.language.text("每日录音中（麦克风 + 电脑音频）", "Daily recording (Mic + System Audio)")
+      }
+      if model.dailyJournal.isCapturingSystemAudio {
+        return "\n" + model.language.text("每日录音中（电脑音频）", "Daily recording (System Audio)")
+      }
+      if model.dailyJournal.isCapturing {
+        return "\n" + model.language.text("每日录音中", "Daily recording active")
+      }
+      return ""
+    }()
+    item.button?.toolTip = "VibeMic\n" + model.receiver + "\n" + model.power + recLine
   }
 
+  /// Pure native macOS NSMenu matching PRD-06 (two-line read-only summary + quick actions + native checkmarks).
   func menuWillOpen(_ menu: NSMenu) {
     model.menuVisible(true)
     menu.removeAllItems()
-    func row(_ title: String, _ action: Selector? = nil, key: String = "") {
-      menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = self
-    }
+
     let lang = model.language
-    row("Vibe Mic 3")
-    row(lang.text("USB 接收器", "USB receiver") + "    " + model.receiver)
-    row(lang.text("电源键", "Power button") + "    " + model.power)
-    if let telemetry = model.telemetry {
-      for tx in telemetry.transmitters {
-        row(lang.text("发射器电量", "Transmitter battery") + "    " + tx.battery.text(lang))
+
+    func infoRow(_ title: String) {
+      let mi = menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
+      mi.isEnabled = false
+    }
+    func actionRow(
+      _ title: String, _ action: Selector, key: String = "",
+      state: NSControl.StateValue = .off
+    ) {
+      let mi = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+      mi.target = self
+      mi.state = state
+    }
+
+    // Header Line 1: App + listening + recording state
+    var headerParts = ["VibeMic"]
+    if model.running {
+      headerParts.append(lang.text("监听中", "Listening"))
+    } else {
+      headerParts.append(lang.text("已暂停", "Paused"))
+    }
+    if model.dailyJournal.isCapturing {
+      headerParts.append(lang.text("录音中", "Recording"))
+    }
+    if model.dailyJournal.pipelinePhase != .idle {
+      headerParts.append(model.dailyJournal.pipelinePhase.badgeTitle(lang))
+    }
+    infoRow(headerParts.joined(separator: " · "))
+
+    // Header Line 2: RX/TX battery or fault/model summary
+    if let issue = model.issue {
+      infoRow(issue.title(lang))
+    } else if let telemetry = model.telemetry {
+      var parts = ["RX " + telemetry.receiver.text(lang)]
+      if let tx = telemetry.transmitters.min(by: { ($0.battery.bars ?? 7) < ($1.battery.bars ?? 7) })
+      {
+        parts.append("TX " + tx.battery.text(lang))
       }
-      row(lang.text("接收器电量", "Receiver battery") + "    " + telemetry.receiver.text(lang))
+      infoRow(parts.joined(separator: "  ·  "))
+    } else if let detected = model.detectedModel {
+      infoRow(detected.title)
+    } else {
+      infoRow(lang.text("未连接接收器", "No receiver connected"))
     }
+
     menu.addItem(.separator())
-    for action in TapAction.allCases {
-      let key =
-        model.bindings.enabled(action)
-        ? model.bindings[action].keycaps(in: lang).joined() : lang.text("已关闭", "Off")
-      row(action.title(lang) + "    " + key)
-    }
-    menu.addItem(.separator())
-    row(lang.text("按键设置…", "Shortcuts…"), #selector(show), key: ",")
+
+    // Primary Window & Daily Journal Quick Actions
+    actionRow(lang.text("打开 VibeMic…", "Open VibeMic…"), #selector(openMainWindow), key: ",")
     if !preview {
-      row(lang.text("检查更新…", "Check for Updates…"), #selector(checkForUpdates))
+      actionRow(lang.text("打开今日 Markdown", "Open Today's Markdown"), #selector(openTodayMarkdown))
+      actionRow(lang.text("立即生成总结", "Summarize Today Now"), #selector(summarizeToday))
+      actionRow(lang.text("扫描发射器内录", "Scan Transmitter Audio"), #selector(scanInternalAudio))
     }
-    let picker = NSMenu()
-    for language in AppLanguage.allCases {
-      let choice = picker.addItem(
-        withTitle: language.text("中文", "English"),
-        action: #selector(changeLanguage(_:)), keyEquivalent: "")
-      choice.target = self
-      choice.representedObject = language.rawValue
-      choice.state = language == lang ? .on : .off
-    }
-    let languageItem = menu.addItem(
-      withTitle: lang.text("语言", "Language"), action: nil, keyEquivalent: "")
-    languageItem.submenu = picker
+
+    menu.addItem(.separator())
+
+    // Toggles with native macOS checkmarks
     if !model.conflict && !preview {
-      row(
-        model.running ? lang.text("暂停监听", "Pause") : lang.text("开始监听", "Start listening"),
+      actionRow(
+        model.running
+          ? lang.text("暂停按键监听", "Pause Button Listening")
+          : lang.text("开始按键监听", "Start Button Listening"),
         #selector(toggle))
     }
     if !preview {
-      menu.addItem(.separator())
+      actionRow(
+        lang.text("自动每日录音", "Auto Daily Recording"),
+        #selector(toggleDailyRecording),
+        state: model.dailyJournal.config.enabled ? .on : .off)
+      actionRow(
+        lang.text("同时录制电脑音频", "Record System Audio"),
+        #selector(toggleSystemAudioRecording),
+        state: model.dailyJournal.config.captureSystemAudio ? .on : .off)
+      actionRow(
+        lang.text("发射器连上自动切麦", "Auto-Switch Mic on TX Connect"),
+        #selector(toggleSelectsMic),
+        state: model.selectsMic ? .on : .off)
       let login = LoginItem.status
-      row(LoginItem.title(lang), #selector(toggleLoginItem))
-      menu.items.last?.state =
-        login == .enabled ? .on : login == .requiresApproval ? .mixed : .off
-      row(
-        lang.text("启动后自动开始监听", "Start Listening on Launch"),
-        #selector(toggleListensOnLaunch))
-      menu.items.last?.state = model.listensOnLaunch ? .on : .off
-      row(
-        lang.text("接入接收器时设为系统麦克风", "Use Receiver as Mic When Connected"),
-        #selector(toggleSelectsMic))
-      menu.items.last?.state = model.selectsMic ? .on : .off
-      menu.addItem(.separator())
+      actionRow(
+        LoginItem.title(lang),
+        #selector(toggleLoginItem),
+        state: login == .enabled ? .on : login == .requiresApproval ? .mixed : .off)
     }
-    row(lang.text("退出 Vibe Mic 3", "Quit Vibe Mic 3"), #selector(quit), key: "q")
-  }
 
-  @objc private func changeLanguage(_ item: NSMenuItem) {
-    guard let raw = item.representedObject as? String, let lang = AppLanguage(rawValue: raw) else {
-      return
+    menu.addItem(.separator())
+
+    if !preview {
+      actionRow(lang.text("检查更新…", "Check for Updates…"), #selector(checkForUpdates))
     }
-    model.setLanguage(lang)
+    actionRow(lang.text("退出 VibeMic", "Quit VibeMic"), #selector(quit), key: "q")
   }
 
   func menuDidClose(_ menu: NSMenu) { model.menuVisible(false) }
+
+  @objc private func openMainWindow() {
+    if model.issue != nil {
+      model.selectedTab = .device
+    }
+    show()
+  }
+
   @objc private func toggle() {
     model.toggle()
     updateIcon()
   }
-  @objc private func toggleListensOnLaunch() {
-    model.setListensOnLaunch(!model.listensOnLaunch)
-  }
   @objc private func toggleSelectsMic() { model.setSelectsMic(!model.selectsMic) }
+  @objc private func toggleDailyRecording() {
+    model.dailyJournal.setEnabled(!model.dailyJournal.config.enabled)
+    updateIcon()
+  }
+  @objc private func toggleSystemAudioRecording() {
+    model.dailyJournal.setCaptureSystemAudio(!model.dailyJournal.config.captureSystemAudio)
+    updateIcon()
+  }
+  @objc private func openTodayMarkdown() { model.dailyJournal.openTodayMarkdown() }
+  @objc private func summarizeToday() { model.dailyJournal.summarizeToday(forceRetranscribe: false) }
+  @objc private func scanInternalAudio() { model.dailyJournal.scanMountedTransmitter(manual: true) }
   @objc private func toggleLoginItem() { LoginItem.toggle(model.language) }
   @objc private func checkForUpdates() {
     updater.check(model: model) { [weak self] done in
@@ -202,9 +283,9 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
     let bar = NSMenu()
 
     let appRoot = NSMenuItem()
-    let appMenu = NSMenu(title: "Vibe Mic 3")
+    let appMenu = NSMenu(title: "VibeMic")
     appMenu.addItem(
-      withTitle: lang.text("关于 Vibe Mic 3", "About Vibe Mic 3"),
+      withTitle: lang.text("关于 VibeMic", "About VibeMic"),
       action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
     if !preview {
       let updateItem = appMenu.addItem(
@@ -214,7 +295,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
     }
     appMenu.addItem(.separator())
     appMenu.addItem(
-      withTitle: lang.text("隐藏 Vibe Mic 3", "Hide Vibe Mic 3"),
+      withTitle: lang.text("隐藏 VibeMic", "Hide VibeMic"),
       action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
     let hideOthers = appMenu.addItem(
       withTitle: lang.text("隐藏其他", "Hide Others"),
@@ -225,11 +306,52 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
       action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
     appMenu.addItem(.separator())
     let quitItem = appMenu.addItem(
-      withTitle: lang.text("退出 Vibe Mic 3", "Quit Vibe Mic 3"),
+      withTitle: lang.text("退出 VibeMic", "Quit VibeMic"),
       action: #selector(quit), keyEquivalent: "q")
     quitItem.target = self
     appRoot.submenu = appMenu
     bar.addItem(appRoot)
+
+    let editRoot = NSMenuItem()
+    let editMenu = NSMenu(title: lang.text("编辑", "Edit"))
+    editMenu.addItem(
+      withTitle: lang.text("撤销", "Undo"),
+      action: Selector(("undo:")), keyEquivalent: "z")
+    let redoItem = editMenu.addItem(
+      withTitle: lang.text("重做", "Redo"),
+      action: Selector(("redo:")), keyEquivalent: "z")
+    redoItem.keyEquivalentModifierMask = [.command, .shift]
+    editMenu.addItem(.separator())
+    editMenu.addItem(
+      withTitle: lang.text("剪切", "Cut"),
+      action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+    editMenu.addItem(
+      withTitle: lang.text("复制", "Copy"),
+      action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+    editMenu.addItem(
+      withTitle: lang.text("粘贴", "Paste"),
+      action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+    editMenu.addItem(
+      withTitle: lang.text("删除", "Delete"),
+      action: #selector(NSText.delete(_:)), keyEquivalent: "")
+    editMenu.addItem(
+      withTitle: lang.text("全选", "Select All"),
+      action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+    editRoot.submenu = editMenu
+    bar.addItem(editRoot)
+
+    let viewRoot = NSMenuItem()
+    let viewMenu = NSMenu(title: lang.text("前往", "Go"))
+    for (idx, tab) in SidebarTab.allCases.enumerated() {
+      let mi = viewMenu.addItem(
+        withTitle: tab.title(lang),
+        action: #selector(selectTabFromMenu(_:)),
+        keyEquivalent: "\(idx + 1)")
+      mi.target = self
+      mi.representedObject = tab.rawValue
+    }
+    viewRoot.submenu = viewMenu
+    bar.addItem(viewRoot)
 
     let windowRoot = NSMenuItem()
     let windowMenu = NSMenu(title: lang.text("窗口", "Window"))
@@ -246,7 +368,16 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
     NSApp.windowsMenu = windowMenu
   }
 
-  static func makeWindow(model: AppModel) -> NSWindow {
+  @objc private func selectTabFromMenu(_ item: NSMenuItem) {
+    guard let raw = item.representedObject as? String, let tab = SidebarTab(rawValue: raw) else {
+      return
+    }
+    model.selectedTab = tab
+    show()
+  }
+
+  static func makeWindow(model: AppModel, onCheckForUpdates: @escaping () -> Void = {}) -> NSWindow
+  {
     let rect = NSRect(origin: .zero, size: Studio.size)
     let pane = NSWindow(
       contentRect: rect,
@@ -257,9 +388,10 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
     pane.titlebarAppearsTransparent = true
     pane.titlebarSeparatorStyle = .none
     pane.appearance = NSAppearance(named: .darkAqua)
-    pane.backgroundColor = .black
+    pane.backgroundColor = NSColor(red: 0.102, green: 0.106, blue: 0.122, alpha: 1)
     pane.isReleasedWhenClosed = false
-    let host = NSHostingView(rootView: SettingsView(model: model))
+    let host = NSHostingView(
+      rootView: SettingsView(model: model, onCheckForUpdates: onCheckForUpdates))
     host.safeAreaRegions = []
     host.sizingOptions = []
     host.frame = rect
@@ -270,19 +402,24 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
 
   @objc private func show() {
     if window == nil {
-      let pane = Self.makeWindow(model: model)
+      let pane = Self.makeWindow(model: model) { [weak self] in self?.checkForUpdates() }
       pane.delegate = self
       pane.center()
       window = pane
     }
+    presentWindow(window)
+  }
+
+  private func presentWindow(_ target: NSWindow?) {
+    guard let target else { return }
     let switched = NSApp.activationPolicy() != .regular
     if switched { NSApp.setActivationPolicy(.regular) }
     NSApp.activate(ignoringOtherApps: true)
-    window?.makeKeyAndOrderFront(nil)
+    target.makeKeyAndOrderFront(nil)
     if switched {
-      DispatchQueue.main.async { [weak self] in
+      DispatchQueue.main.async {
         NSApp.activate(ignoringOtherApps: true)
-        self?.window?.makeKeyAndOrderFront(nil)
+        target.makeKeyAndOrderFront(nil)
       }
     }
   }
@@ -313,7 +450,7 @@ final class MenuApp: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDe
 extension AppModel {
   var windowTitle: String {
     preview
-      ? language.text("Vibe Mic 3 离线预览", "Vibe Mic 3 Offline Preview")
-      : language.text("Vibe Mic 3 按键设置", "Vibe Mic 3 Shortcuts")
+      ? language.text("VibeMic 离线预览", "VibeMic Offline Preview")
+      : "VibeMic"
   }
 }

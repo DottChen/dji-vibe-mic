@@ -155,8 +155,8 @@ final class Updater {
           self.presentAlert(
             title: lang.text("已是最新版本", "You're Up to Date"),
             message: lang.text(
-              "当前安装的 Vibe Mic 3（v\(local)）已经是最新版本。",
-              "Vibe Mic 3 v\(local) is currently the newest version available."
+              "当前安装的 VibeMic（v\(local)）已经是最新版本。",
+              "VibeMic v\(local) is currently the newest version available."
             ),
             button: lang.text("好的", "OK")
           )
@@ -185,7 +185,7 @@ final class Updater {
           "Current version: v\(local)\nLatest version: v\(remote) (\(sizeMB))\n\n\(notes)"
         )
         self.presentAlert(
-          title: lang.text("发现新版本 v\(remote)", "Vibe Mic 3 v\(remote) is Available"),
+          title: lang.text("发现新版本 v\(remote)", "VibeMic v\(remote) is Available"),
           message: prompt,
           button: lang.text("下载并安装", "Download & Install"),
           secondary: lang.text("稍后", "Later"),
@@ -314,7 +314,7 @@ final class Updater {
     if api {
       request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
     }
-    request.setValue("VibeMic3/\(currentVersionString)", forHTTPHeaderField: "User-Agent")
+    request.setValue("VibeMic/\(currentVersionString)", forHTTPHeaderField: "User-Agent")
     return request
   }
 
@@ -346,22 +346,28 @@ final class Updater {
       let version = UpdateVersion(tag)
     else { return nil }
 
-    let assetName = "Vibe-Mic-3-\(version)-macOS-\(currentArch).zip"
-    let assetURL = URL(
-      string: "https://github.com/\(repository)/releases/download/\(tag)/\(assetName)")!
+    let candidateNames = [
+      "VibeMic-\(version)-macOS-\(currentArch).zip",
+      "Vibe-Mic-3-\(version)-macOS-\(currentArch).zip",
+    ]
     var assets: [ReleaseAsset] = []
-    var head = githubRequest(url: assetURL)
-    head.httpMethod = "HEAD"
-    if let (_, assetResp) = try? await URLSession.shared.data(for: head),
-      let assetHTTP = assetResp as? HTTPURLResponse, (200..<300).contains(assetHTTP.statusCode)
-    {
-      let size = max(0, Int(assetHTTP.expectedContentLength))
-      assets.append(ReleaseAsset(name: assetName, browserDownloadURL: assetURL, size: size))
+    for assetName in candidateNames {
+      let assetURL = URL(
+        string: "https://github.com/\(repository)/releases/download/\(tag)/\(assetName)")!
+      var head = githubRequest(url: assetURL)
+      head.httpMethod = "HEAD"
+      if let (_, assetResp) = try? await URLSession.shared.data(for: head),
+        let assetHTTP = assetResp as? HTTPURLResponse, (200..<300).contains(assetHTTP.statusCode)
+      {
+        let size = max(0, Int(assetHTTP.expectedContentLength))
+        assets.append(ReleaseAsset(name: assetName, browserDownloadURL: assetURL, size: size))
+        break
+      }
     }
 
     return GitHubRelease(
       tagName: tag,
-      name: "Vibe Mic 3 \(tag)",
+      name: "VibeMic \(tag)",
       body: nil,
       htmlURL: finalURL,
       draft: false,
@@ -399,7 +405,7 @@ final class Updater {
   {
     let fm = FileManager.default
     let workDir = fm.temporaryDirectory.appendingPathComponent(
-      "VibeMic3Update-\(UUID().uuidString)", isDirectory: true)
+      "VibeMicUpdate-\(UUID().uuidString)", isDirectory: true)
     let extractDir = workDir.appendingPathComponent("extracted", isDirectory: true)
     try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
 

@@ -94,6 +94,7 @@ struct Session {
         if (data.state.connectedMask>0 && !slot()) throw DeviceMismatch{};
         if (slot() && (prevSlot!=slot() || revision()!=before)) lastTX=Clock::now();
         if (rx.empty()) return;
+        if (data.state.connectedMask==0) throw std::runtime_error("Transmitter disconnected");
         if (!identified() || slot()!=base.index || rx!=parser.identity.serial ||
             current().serial!=base.serial) throw DeviceMismatch{};
         if (pending!=Edge::Idle && !safe(current())) throw std::runtime_error("Unsafe settings");
@@ -179,7 +180,53 @@ struct Session {
     }
 };
 
+struct MonitorSession {
+    Receiver link;
+    dji::IdentityParser parser;
+    dji::TelemetryParser data;
+    Clock::time_point lastRX=Clock::now(), checked=lastRX;
+
+    void checkFresh() const {
+        if (Clock::now()-lastRX>=2800ms) throw std::runtime_error("Telemetry expired");
+    }
+    void frame(const uint8_t* f,size_t n) {
+        auto rxBefore=data.rxRevision;
+        data.frame(f,n);
+        lastSeen=data.state;
+        if (data.rxRevision!=rxBefore) lastRX=Clock::now();
+    }
+    void read(unsigned timeout=180) {
+        checkFresh();
+        auto start=WallClock::now();
+        link.read(parser,timeout);
+        if (WallClock::now()-start>=800ms || parser.rejectedFrames)
+            throw std::runtime_error("Delayed or invalid report");
+        checkFresh();
+        if (Clock::now()-checked>=1s) {
+            link.verifyUnique();
+            checked=Clock::now();
+        }
+    }
+    int prepare() {
+        link.open();
+        parser.onFrame=[this](const uint8_t* f,size_t n){ frame(f,n); };
+        auto start=Clock::now();
+        while (Clock::now()-start<2500ms) {
+            read();
+            if (data.rxRevision>=1) break;
+        }
+        if (data.rxRevision<1) return Interrupted;
+        link.verifyUnique();
+        return Ready;
+    }
+    int poll() {
+        read();
+        return Waiting;
+    }
+};
+
 std::unique_ptr<Session> active;
+std::unique_ptr<MonitorSession> monitor;
 template<class F>
 int run(F work, int failure=Interrupted) {
     int result=failure;
@@ -190,10 +237,21 @@ int run(F work, int failure=Interrupted) {
         active.reset();
     return result;
 }
+template<class F>
+int runMonitor(F work, int failure=Interrupted) {
+    int result=failure;
+    try { result=work(); }
+    catch (const DeviceMismatch&) { result=WrongDevice; }
+    catch (...) { result=failure; }
+    if (result!=Ready && result!=Waiting)
+        monitor.reset();
+    return result;
+}
 }
 
 extern "C" int connectMic() {
     active.reset();
+    monitor.reset();
     lastSeen={};
     return run([]{ active=std::make_unique<Session>(); return active->prepare(); });
 }
@@ -203,14 +261,23 @@ extern "C" int nextPower() {
 extern "C" int restoreMic() {
     return run([]{ return active ? active->restore() : Interrupted; },HardwareError);
 }
-extern "C" void disconnectMic() { active.reset(); }
+extern "C" int connectMonitor() {
+    active.reset();
+    monitor.reset();
+    lastSeen={};
+    return runMonitor([]{ monitor=std::make_unique<MonitorSession>(); return monitor->prepare(); });
+}
+extern "C" int pollMonitor() {
+    return runMonitor([]{ return monitor ? monitor->poll() : Interrupted; });
+}
+extern "C" void disconnectMic() { active.reset(); monitor.reset(); }
 extern "C" MicReceiverStatus receiverStatus() {
     return {lastSeen.known,lastSeen.battery,lastSeen.charging};
 }
 extern "C" MicTransmitterStatus transmitterStatus(int slot) {
     auto found=lastSeen.transmitters.find(unsigned(slot));
-    if (!lastSeen.known || found==lastSeen.transmitters.end()) return {0,-1,0,-1,-1,-1};
+    if (!lastSeen.known || found==lastSeen.transmitters.end()) return {0,-1,0,-1,-1,-1,0};
     const auto& t=found->second;
     int noise=t.noise=="none" ? 0 : t.noise=="basic" ? 1 : t.noise=="strong" ? 2 : -1;
-    return {1,t.battery,t.charging,noise,t.remaining,t.total};
+    return {1,t.battery,t.charging,noise,t.remaining,t.total,t.recording?1:0};
 }

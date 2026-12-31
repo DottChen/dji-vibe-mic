@@ -19,15 +19,17 @@ swiftc -target "$target" -O -whole-module-optimization -parse-as-library -module
     Sources/Core/*.swift -o .build/libRemoteCore.a
 if [[ "${1:-}" == --core-only ]]; then exit 0; fi
 
-app=".build/Vibe Mic 3.app"
+app=".build/VibeMic.app"
 out="$app/Contents"
-exe="$out/MacOS/VibeMic3"
+exe="$out/MacOS/VibeMic"
 library=libusb-1.0.0.dylib
 embedded="$out/Frameworks/$library"
 install_name="@executable_path/../Frameworks/$library"
 mkdir -p "$out/MacOS" "$out/Resources/Licenses" "$out/Frameworks"
 cp -X Resources/Info.plist "$out/"
 cp -X Resources/{AppIcon.icns,Transmitter.metal,Transmitter.png,Inlay.png} "$out/Resources/"
+rm -rf "$out/Resources/Models"
+cp -RX Resources/Models "$out/Resources/Models"
 for region in en zh-Hans; do
     mkdir -p "$out/Resources/$region.lproj"
     cp -X "Resources/$region.lproj/InfoPlist.strings" "$out/Resources/$region.lproj/"
@@ -74,16 +76,19 @@ clang++ -std=c++17 -Wall -O2 -I"$prefix/include/libusb-1.0" \
 swiftc -target "$target" -O -whole-module-optimization -parse-as-library -default-isolation MainActor \
     -import-objc-header Sources/Bridge/api.h -I .build -L .build -lRemoteCore -lc++ \
     Sources/App/*.swift .build/power.o "$embedded" \
-    -framework IOKit -framework Security -framework CoreFoundation -o "$exe"
+    -framework IOKit -framework Security -framework CoreFoundation \
+    -framework AVFoundation -framework CoreAudio -framework CoreMedia -framework CoreML \
+    -framework AudioToolbox -framework Speech -framework SoundAnalysis -framework Accelerate \
+    -framework MetalKit -lz -o "$exe"
 otool -L "$exe" | grep -F "$install_name ("
 # Synced folders may reattach FinderInfo between signing and verification.
 # Sign the freshly built bundle in a private staging directory first.
-stage=$(mktemp -d "${TMPDIR:-/tmp}/VibeMic3.XXXXXXXX")
+stage=$(mktemp -d "${TMPDIR:-/tmp}/VibeMic.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
-staged="$stage/Vibe Mic 3.app"
+staged="$stage/VibeMic.app"
 ditto --norsrc --noextattr "$app" "$staged"
 codesign "${sign_flags[@]}" "$staged/Contents/Frameworks/$library"
-codesign "${sign_flags[@]}" "$staged"
+codesign "${sign_flags[@]}" --entitlements Resources/VibeMic.entitlements "$staged"
 codesign --verify --strict --deep "$staged"
 ditto --norsrc --noextattr "$staged" "$app"
 codesign --verify --deep "$app"
