@@ -668,22 +668,37 @@ struct FormDivider: View {
 
 struct FormRow<Content: View>: View {
   let title: String
-  var height: CGFloat = 46
+  var subtitle: String? = nil
+  var height: CGFloat? = nil
   var showsDivider = false
   @ViewBuilder let trailing: Content
+
+  private var resolvedHeight: CGFloat {
+    if let height { return height }
+    return subtitle == nil ? 46 : 52
+  }
 
   var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: 12) {
-        Text(title)
-          .font(.system(size: 13))
-          .foregroundStyle(Studio.white)
-          .lineLimit(1)
+        VStack(alignment: .leading, spacing: 2) {
+          Text(title)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(Studio.white)
+            .lineLimit(1)
+          if let subtitle {
+            Text(subtitle)
+              .font(.system(size: 11))
+              .foregroundStyle(Studio.tertiary)
+              .lineLimit(1)
+              .truncationMode(.tail)
+          }
+        }
         Spacer(minLength: 12)
         trailing
       }
       .padding(.horizontal, 16)
-      .frame(height: height)
+      .frame(height: resolvedHeight)
       if showsDivider {
         FormDivider()
       }

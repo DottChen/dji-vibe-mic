@@ -620,7 +620,12 @@ private struct AIPane: View {
         }
 
         FormRow(
-          title: lang.text("说话人识别", "Speaker Diarization"), height: 36, showsDivider: false
+          title: lang.text("说话人识别", "Speaker Diarization"),
+          subtitle: lang.text(
+            "自动区分对话中的不同发言人并在时间线与总结中标注",
+            "Distinguish multiple speakers in the timeline and summary"),
+          height: 50,
+          showsDivider: false
         ) {
           diarizationSupportNote
           Toggle(
@@ -719,7 +724,14 @@ private struct AIPane: View {
             summaryModelPicker
           }
 
-          FormRow(title: lang.text("思考强度", "Reasoning Effort"), height: 38, showsDivider: true) {
+          FormRow(
+            title: lang.text("思考强度", "Reasoning Effort"),
+            subtitle: lang.text(
+              "越高越细致，耗时也略长；日常推荐「中」",
+              "Higher effort gives deeper summaries with slightly longer latency"),
+            height: 50,
+            showsDivider: true
+          ) {
             FitMenuPicker(
               options: cfg.supportedSummaryEfforts,
               selection: cfg.effectiveSummaryEffort,
@@ -728,7 +740,14 @@ private struct AIPane: View {
           }
         }
 
-        FormRow(title: lang.text("本机 CLI", "Local CLI"), height: 36, showsDivider: false) {
+        FormRow(
+          title: lang.text("本机 CLI", "Local CLI"),
+          subtitle: lang.text(
+            "无需 API 密钥即可调用本机工具总结 · 点击刷新状态",
+            "Summarize with local CLIs without API keys · click to re-check"),
+          height: 50,
+          showsDivider: false
+        ) {
           HStack(spacing: 8) {
             StatusPill(
               text: "claude",
@@ -833,7 +852,7 @@ private struct AIPane: View {
     return VStack(spacing: 0) {
       HStack(spacing: 10) {
         Text(account.title(lang))
-          .font(.system(size: 13))
+          .font(.system(size: 13, weight: .medium))
           .foregroundStyle(Studio.white)
           .lineLimit(1)
         Spacer(minLength: 10)
@@ -1231,6 +1250,10 @@ private struct DeviceAudioPane: View {
       GroupedCard {
         FormRow(
           title: lang.text("发射器连上时自动切换麦克风", "Auto-Switch Mic on Transmitter Connect"),
+          subtitle: lang.text(
+            "发射器开机自动设为系统输入，关机或断开后恢复原麦克风",
+            "Switch system input when TX connects and restore when disconnected"),
+          height: 52,
           showsDivider: true
         ) {
           Toggle(
@@ -1338,7 +1361,14 @@ private struct GeneralPane: View {
     VStack(alignment: .leading, spacing: 8) {
       SectionHeading(title: lang.text("启动与外观", "Startup & Appearance"))
       GroupedCard {
-        FormRow(title: LoginItem.title(lang), height: 48, showsDivider: true) {
+        FormRow(
+          title: LoginItem.title(lang),
+          subtitle: lang.text(
+            "开机后在菜单栏静默启动，不弹出主窗口",
+            "Launch quietly in the menu bar on login without opening a window"),
+          height: 52,
+          showsDivider: true
+        ) {
           Toggle(
             "",
             isOn: Binding(
@@ -1356,7 +1386,11 @@ private struct GeneralPane: View {
 
         FormRow(
           title: lang.text("启动后自动开始监听", "Start Listening on Launch"),
-          height: 48, showsDivider: true
+          subtitle: lang.text(
+            "打开应用即启用麦克风按键控制，无需手动点击",
+            "Enable mic button shortcuts automatically when VibeMic launches"),
+          height: 52,
+          showsDivider: true
         ) {
           Toggle(
             "",
@@ -1367,7 +1401,7 @@ private struct GeneralPane: View {
           .controlSize(.small)
         }
 
-        FormRow(title: lang.text("语言", "Language"), height: 48, showsDivider: false) {
+        FormRow(title: lang.text("语言", "Language"), height: 46, showsDivider: false) {
           Picker(
             "",
             selection: Binding(get: { model.language }, set: { model.setLanguage($0) })
@@ -1389,18 +1423,27 @@ private struct GeneralPane: View {
       GroupedCard {
         permissionRow(
           title: lang.text("辅助功能", "Accessibility"),
+          subtitle: lang.text(
+            "用于向当前应用发送麦克风映射的快捷键",
+            "Required to send mapped keyboard shortcuts to active apps"),
           granted: model.preview ? true : model.trusted,
           showsDivider: true,
           action: { model.requestAccessibility() })
 
         permissionRow(
           title: lang.text("输入监控", "Input Monitoring"),
+          subtitle: lang.text(
+            "用于接收 DJI 接收器配对键的 HID 按键事件",
+            "Required to receive Link button HID events from the receiver"),
           granted: model.preview ? true : model.monitored,
           showsDivider: true,
           action: { model.requestInputMonitoring() })
 
         permissionRow(
           title: lang.text("麦克风", "Microphone"),
+          subtitle: lang.text(
+            "用于每日录音采集你本人的语音内容",
+            "Required to record your voice for Daily Journal"),
           granted: model.preview ? false : journal.micAuthorized,
           showsDivider: true,
           action: { journal.requestMicrophoneAccess() })
@@ -1424,7 +1467,14 @@ private struct GeneralPane: View {
         return (lang.text("按需授权", "On Demand"), .muted, false)
       }
     }()
-    return FormRow(title: lang.text("系统音频录制", "System Audio Recording"), height: 48, showsDivider: false) {
+    return FormRow(
+      title: lang.text("系统音频录制", "System Audio Recording"),
+      subtitle: lang.text(
+        "用于采集会议、通话或视频中对方的人声（无需录屏权限）",
+        "Captures remote voices from calls & videos without Screen Recording"),
+      height: 52,
+      showsDivider: false
+    ) {
       HStack(spacing: 10) {
         StatusPill(text: badge.0, tone: badge.1, filledDot: badge.2)
         if state != .receivingAudio {
@@ -1439,9 +1489,9 @@ private struct GeneralPane: View {
   }
 
   private func permissionRow(
-    title: String, granted: Bool, showsDivider: Bool, action: @escaping () -> Void
+    title: String, subtitle: String, granted: Bool, showsDivider: Bool, action: @escaping () -> Void
   ) -> some View {
-    FormRow(title: title, height: 48, showsDivider: showsDivider) {
+    FormRow(title: title, subtitle: subtitle, height: 52, showsDivider: showsDivider) {
       HStack(spacing: 10) {
         StatusPill(
           text: granted ? lang.text("已允许", "Allowed") : lang.text("未授权", "Not Allowed"),
