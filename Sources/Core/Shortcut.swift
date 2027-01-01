@@ -114,6 +114,8 @@ public struct Shortcut: Codable, Hashable, Sendable {
     public let modifiers: UInt64
     /// Non-zero when exact physical left/right modifier sides were recorded; `0` preserves legacy unsided shortcuts.
     public let sidedModifiers: UInt16
+    /// Consecutive tap count (`1` = single tap, `2` = double-tap standalone modifier or F-key).
+    public let tapCount: UInt8
 
     public static let modifierChordKey: CGKeyCode = .max
     public static let mask: CGEventFlags = [.maskControl, .maskAlternate, .maskShift, .maskCommand]
@@ -141,17 +143,23 @@ public struct Shortcut: Codable, Hashable, Sendable {
         .union(numpadKeyCodes)
         .union([36, 48, 49, 51, 53])
 
-    public init(_ key: CGKeyCode, _ flags: CGEventFlags = []) {
+    public init(_ key: CGKeyCode, _ flags: CGEventFlags = [], tapCount: UInt8 = 1) {
         self.key = key
         self.modifiers = flags.intersection(Self.mask).rawValue
         self.sidedModifiers = 0
+        self.tapCount = tapCount
     }
 
-    public init(_ key: CGKeyCode, sided: SidedModifiers) {
+    public init(_ key: CGKeyCode, sided: SidedModifiers, tapCount: UInt8 = 1) {
         let clean = sided.intersection(.allValid)
         self.key = key
         self.sidedModifiers = clean.rawValue
         self.modifiers = clean.eventFlags.rawValue
+        self.tapCount = tapCount
+    }
+
+    public static func doubleTap(_ key: CGKeyCode) -> Shortcut {
+        Shortcut(key, tapCount: 2)
     }
 
     public static func modifierChord(_ flags: CGEventFlags) -> Shortcut {
@@ -163,7 +171,7 @@ public struct Shortcut: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case key, modifiers, sidedModifiers
+        case key, modifiers, sidedModifiers, tapCount
     }
 
     public init(from decoder: Decoder) throws {
@@ -171,6 +179,7 @@ public struct Shortcut: Codable, Hashable, Sendable {
         key = try c.decode(CGKeyCode.self, forKey: .key)
         modifiers = try c.decode(UInt64.self, forKey: .modifiers)
         sidedModifiers = (try? c.decode(UInt16.self, forKey: .sidedModifiers)) ?? 0
+        tapCount = (try? c.decode(UInt8.self, forKey: .tapCount)) ?? 1
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -180,14 +189,22 @@ public struct Shortcut: Codable, Hashable, Sendable {
         if sidedModifiers != 0 {
             try c.encode(sidedModifiers, forKey: .sidedModifiers)
         }
+        if tapCount != 1 {
+            try c.encode(tapCount, forKey: .tapCount)
+        }
     }
 
     public var flags: CGEventFlags { CGEventFlags(rawValue: modifiers) }
     public var sided: SidedModifiers { SidedModifiers(rawValue: sidedModifiers) }
     public var hasExplicitSides: Bool { sidedModifiers != 0 }
+    public var isDoubleTap: Bool { tapCount == 2 }
     public var isModifierChord: Bool { key == Self.modifierChordKey }
     public var standalone: CGEventFlags? { Self.modifierKeys.first { $0.0 == key }?.1 }
     public var isFunctionKey: Bool { !isModifierChord && Self.functionKeyCodes.contains(key) }
+    public var supportsDoubleTap: Bool {
+        !isModifierChord && modifiers == 0 && sidedModifiers == 0
+            && (standalone != nil || isFunctionKey)
+    }
     public var usesFn: Bool { key == 63 || flags.contains(.maskSecondaryFn) || sided.contains(.fn) }
 
     /// Effective physical modifiers used when emitting key strokes (preserves L/R when recorded).
@@ -207,11 +224,15 @@ public struct Shortcut: Codable, Hashable, Sendable {
     }
 
     public var valid: Bool {
+        guard tapCount == 1 || tapCount == 2 else { return false }
         if sidedModifiers != 0 {
             guard sided.isSubset(of: .allValid) else { return false }
             guard flags == sided.eventFlags else { return false }
         } else {
             guard flags.isSubset(of: Self.mask) else { return false }
+        }
+        if isDoubleTap {
+            guard supportsDoubleTap else { return false }
         }
         if isModifierChord {
             return effectiveSidedModifiers.count >= 2
@@ -252,10 +273,11 @@ public struct Shortcut: Codable, Hashable, Sendable {
         guard valid else { return [] }
         if let standalone {
             let sideBit = SidedModifiers.spec(forKeyCode: key)?.deviceBit ?? 0
-            return [
+            let single = [
                 Stroke(key: key, pressed: true, flags: standalone, modifier: true, deviceBits: sideBit),
                 Stroke(key: key, pressed: false, flags: [], modifier: true, deviceBits: 0),
             ]
+            return isDoubleTap ? single + single : single
         }
         let chordSpecs = effectiveSidedModifiers.activeSpecs
         var pressed: SidedModifiers = []
@@ -270,14 +292,15 @@ public struct Shortcut: Codable, Hashable, Sendable {
         if !isModifierChord {
             let activeFlags = pressed.eventFlags
             let activeBits = pressed.deviceSideBits
-            result.append(
+            let tap = [
                 Stroke(
                     key: key, pressed: true, flags: activeFlags,
-                    modifier: false, deviceBits: activeBits))
-            result.append(
+                    modifier: false, deviceBits: activeBits),
                 Stroke(
                     key: key, pressed: false, flags: activeFlags,
-                    modifier: false, deviceBits: activeBits))
+                    modifier: false, deviceBits: activeBits),
+            ]
+            result.append(contentsOf: isDoubleTap ? tap + tap : tap)
         }
         for spec in chordSpecs.reversed() {
             pressed.remove(spec.bit)

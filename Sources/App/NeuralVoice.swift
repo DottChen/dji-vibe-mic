@@ -2,51 +2,113 @@ import AVFoundation
 import Foundation
 import SoundAnalysis
 
+/// Operating profile for neural speech vs. music/singing gating.
+nonisolated enum NeuralSpeechProfile: Sendable {
+  /// Close-talk microphone: allows human voice talking over moderate room music,
+  /// while rejecting pure song vocals / singing / rap bleeding from loudspeakers.
+  case liveMic
+  /// System playback audio (browser / meetings / videos): strictly rejects singing,
+  /// rap, and music-dominated tracks so songs in Chrome/YouTube/Bilibili never transcribe.
+  case systemAudio
+}
+
 /// Snapshot from Apple's on-device SoundAnalysis neural classifier (runs on ANE/CPU, zero extra bundle size).
 nonisolated struct NeuralAudioSnapshot: Equatable, Sendable {
   let speechConfidence: Double
   let musicConfidence: Double
+  let singingConfidence: Double
   let observed: Bool
 
-  static let unobserved = NeuralAudioSnapshot(
-    speechConfidence: 0, musicConfidence: 0, observed: false)
+  init(
+    speechConfidence: Double,
+    musicConfidence: Double,
+    singingConfidence: Double = 0,
+    observed: Bool
+  ) {
+    self.speechConfidence = speechConfidence
+    self.musicConfidence = musicConfidence
+    self.singingConfidence = singingConfidence
+    self.observed = observed
+  }
 
-  /// Hysteretic speech decision that rejects background music, singing, keyboard typing, and fans,
-  /// while immediately activating when a human talks — even over background music.
-  func isHumanSpeech(energyDB: Float, currentlyActive: Bool) -> Bool {
+  static let unobserved = NeuralAudioSnapshot(
+    speechConfidence: 0, musicConfidence: 0, singingConfidence: 0, observed: false)
+
+  /// Hysteretic speech decision that rejects background music, singing, rap lyrics, keyboard typing,
+  /// and fans, while preserving normal talking (including close-talk speech over light BGM).
+  func isHumanSpeech(
+    energyDB: Float,
+    currentlyActive: Bool,
+    profile: NeuralSpeechProfile = .liveMic
+  ) -> Bool {
     guard observed, energyDB >= -52 else { return false }
-    let strongMusic = musicConfidence >= 0.50
-    if currentlyActive {
-      let holdThreshold = strongMusic ? 0.24 : 0.15
-      return speechConfidence >= holdThreshold
-    } else {
-      let enterThreshold = strongMusic ? 0.34 : 0.22
-      return speechConfidence >= enterThreshold
+
+    switch profile {
+    case .liveMic:
+      // Reject clear singing / rapping / choir vocals bleeding from external speakers.
+      if singingConfidence >= 0.45 && speechConfidence <= singingConfidence * 1.15 {
+        return false
+      }
+      if singingConfidence >= 0.22 && speechConfidence < 0.72 {
+        return false
+      }
+      if musicConfidence >= 0.45 {
+        if currentlyActive {
+          return speechConfidence >= 0.36 && speechConfidence >= musicConfidence * 0.55
+        } else {
+          return speechConfidence >= 0.50 && speechConfidence >= musicConfidence * 0.75
+        }
+      }
+      return speechConfidence >= (currentlyActive ? 0.15 : 0.22)
+
+    case .systemAudio:
+      // System playback mixes vocals & instruments at equal gain; reject singing/rap decisively.
+      if singingConfidence >= 0.32 {
+        return false
+      }
+      if singingConfidence >= 0.16 && speechConfidence < 0.78 {
+        return false
+      }
+      if musicConfidence >= 0.38 {
+        if currentlyActive {
+          return speechConfidence >= 0.42 && speechConfidence >= musicConfidence * 0.75
+        } else {
+          return speechConfidence >= 0.58 && speechConfidence > musicConfidence
+        }
+      }
+      return speechConfidence >= (currentlyActive ? 0.16 : 0.24)
     }
   }
 }
 
-/// Shared speech/music label extractors for Apple `SNClassifySoundRequest(.version1)`.
+/// Shared speech/singing/music label extractors for Apple `SNClassifySoundRequest(.version1)`.
 nonisolated enum NeuralSpeechTaxonomy {
   static let speechIdentifiers: [String] = [
-    "speech", "conversation", "narration_monologue", "whispering",
+    "speech", "whispering",
+  ]
+  static let singingIdentifiers: [String] = [
+    "singing", "choir_singing", "rapping", "humming",
   ]
   static let musicIdentifiers: [String] = [
-    "music", "singing", "musical_instrument",
+    "music", "singing", "choir_singing", "rapping",
   ]
 
   static func extract(from result: SNClassificationResult) -> NeuralAudioSnapshot {
     let speech = speechIdentifiers
       .compactMap { result.classification(forIdentifier: $0)?.confidence }
       .max() ?? 0
+    let singing = singingIdentifiers
+      .compactMap { result.classification(forIdentifier: $0)?.confidence }
+      .max() ?? 0
     let music = musicIdentifiers
       .compactMap { result.classification(forIdentifier: $0)?.confidence }
       .max() ?? 0
-    return NeuralAudioSnapshot(speechConfidence: speech, musicConfidence: music, observed: true)
+    return NeuralAudioSnapshot(
+      speechConfidence: speech, musicConfidence: music, singingConfidence: singing, observed: true)
   }
 }
 
-/// Streaming neural speech tracker fed by `LiveMicCapture` on its serial audio queue.
+/// Streaming neural speech tracker fed by `LiveMicCapture` / `SystemAudioCapture` on their serial audio queue.
 nonisolated final class LiveNeuralSpeechTracker: NSObject, SNResultsObserving, @unchecked Sendable {
   private let lock = NSLock()
   private var snapshot = NeuralAudioSnapshot.unobserved
@@ -142,10 +204,50 @@ nonisolated enum NeuralFileVoiceDetector {
     }
   }
 
+  /// Clip-level safety net: returns `true` when the majority of a short/medium clip is music or singing
+  /// and only brief vocal flickers passed as speech (e.g., pop/rap song verses on YouTube or speakers).
+  static func isClipDominatedByMusicOrSinging(
+    windows: [NeuralAudioSnapshot],
+    speechWindowCount: Int,
+    profile: NeuralSpeechProfile
+  ) -> Bool {
+    guard !windows.isEmpty else { return false }
+    guard speechWindowCount > 0 else { return true }
+
+    let total = Double(windows.count)
+    let musicOrSingingCount = windows.filter {
+      $0.musicConfidence >= 0.55 || $0.singingConfidence >= 0.22
+    }.count
+    let singingCount = windows.filter { $0.singingConfidence >= 0.22 }.count
+    let meanSpeech = windows.map(\.speechConfidence).reduce(0, +) / total
+    let meanMusic = windows.map(\.musicConfidence).reduce(0, +) / total
+    let musicRatio = Double(musicOrSingingCount) / total
+
+    switch profile {
+    case .systemAudio:
+      if musicRatio >= 0.55 && (meanMusic >= meanSpeech || singingCount >= speechWindowCount) {
+        return true
+      }
+      if Double(singingCount) / total >= 0.35 && meanSpeech < 0.68 {
+        return true
+      }
+      return false
+    case .liveMic:
+      if musicRatio >= 0.65 && meanMusic > meanSpeech * 1.1 && meanSpeech < 0.55 {
+        return true
+      }
+      if Double(singingCount) / total >= 0.45 && singingCount >= speechWindowCount && meanSpeech < 0.58 {
+        return true
+      }
+      return false
+    }
+  }
+
   /// Detects human-speech spans in an audio file using Apple SoundAnalysis, rejecting pure music,
-  /// typing, and room noise while preserving generous leading/trailing margins around real speech.
+  /// singing/rap lyrics, typing, and room noise while preserving generous leading/trailing margins.
   static func detectSpeechSpans(
     inFile url: URL,
+    profile: NeuralSpeechProfile = .liveMic,
     config: VoiceActivityConfig = VoiceActivityConfig()
   ) throws -> (spans: [VoiceSpan], totalDuration: Double) {
     let file = try AVAudioFile(forReading: url)
@@ -169,18 +271,28 @@ nonisolated enum NeuralFileVoiceDetector {
     let leadPad = min(config.leadingPad, 0.50)
     let trailPad = min(config.trailingPad, 0.70)
 
+    let ordered = collector.windows.sorted(by: { $0.start < $1.start })
     var active = false
     var rawSpans: [VoiceSpan] = []
-    for item in collector.windows.sorted(by: { $0.start < $1.start }) {
-      let speech = item.snapshot.isHumanSpeech(energyDB: -20, currentlyActive: active)
+    var speechWindowCount = 0
+    for item in ordered {
+      let speech = item.snapshot.isHumanSpeech(
+        energyDB: -20, currentlyActive: active, profile: profile)
       active = speech
       if speech {
+        speechWindowCount += 1
         let s = max(0, item.start - leadPad)
         let e = min(totalDuration, item.end + trailPad)
         rawSpans.append(VoiceSpan(start: s, end: e))
       }
     }
     guard !rawSpans.isEmpty else { return ([], totalDuration) }
+
+    if isClipDominatedByMusicOrSinging(
+      windows: ordered.map(\.snapshot), speechWindowCount: speechWindowCount, profile: profile)
+    {
+      return ([], totalDuration)
+    }
 
     // Merge overlapping / closely adjacent speech spans (preserving mid-sentence pauses).
     var merged: [VoiceSpan] = [rawSpans[0]]

@@ -135,6 +135,61 @@ extension MenuApp {
     precondition(Shortcut(83).keycaps(in: .chinese) == ["Num1"])
     precondition(Shortcut(96).keycaps(in: .chinese) == ["F5"])
 
+    // Double-tap standalone modifiers (L/R Control, Shift, Option, Command, Fn) and F-keys.
+    let doubleLeftCtrl = Shortcut.doubleTap(59)
+    precondition(doubleLeftCtrl.keycaps(in: .chinese) == ["左⌃", "左⌃"])
+    precondition(doubleLeftCtrl.keycaps(in: .english) == ["L⌃", "L⌃"])
+    precondition(doubleLeftCtrl.spoken(in: .chinese) == "双击左Control")
+    precondition(doubleLeftCtrl.spoken(in: .english) == "Double-tap LControl")
+    let dlcEvents = Focus.events(for: doubleLeftCtrl)
+    precondition(dlcEvents.count == 4 && dlcEvents.allSatisfy { $0.type == .flagsChanged })
+    precondition(dlcEvents.map { $0.getIntegerValueField(.keyboardEventKeycode) } == [59, 59, 59, 59])
+    precondition(dlcEvents[0].flags.contains(.maskControl) && dlcEvents[0].flags.rawValue & 0x0001 == 0x0001)
+    precondition(dlcEvents[1].flags.isEmpty)
+    precondition(dlcEvents[2].flags.contains(.maskControl) && dlcEvents[2].flags.rawValue & 0x0001 == 0x0001)
+    precondition(dlcEvents[3].flags.isEmpty)
+    var dlcEmitted: [(CGEventType, UInt64)] = []
+    var dlcDelays: [Int] = []
+    var dlcCallbacks: [@MainActor () -> Void] = []
+    Focus.post(dlcEvents, for: doubleLeftCtrl, emit: { dlcEmitted.append(($0.type, $0.flags.rawValue)) }) {
+      delay, cb in
+      dlcDelays.append(delay)
+      dlcCallbacks.append(cb)
+    }
+    precondition(dlcEmitted.count == 1 && dlcDelays == [28, 100, 128])
+    dlcCallbacks.forEach { $0() }
+    precondition(dlcEmitted.count == 4)
+    precondition(dlcEmitted[0].1 & 0x0001 == 0x0001 && dlcEmitted[1].1 == 0)
+    precondition(dlcEmitted[2].1 & 0x0001 == 0x0001 && dlcEmitted[3].1 == 0)
+
+    let doubleRightShift = Shortcut.doubleTap(60)
+    precondition(doubleRightShift.keycaps(in: .chinese) == ["右⇧", "右⇧"])
+    let drsEvents = Focus.events(for: doubleRightShift)
+    precondition(drsEvents[0].flags.rawValue & 0x0004 == 0x0004 && drsEvents[2].flags.rawValue & 0x0004 == 0x0004)
+
+    let doubleRightAlt = Shortcut.doubleTap(61)
+    precondition(doubleRightAlt.keycaps(in: .chinese) == ["右⌥", "右⌥"])
+    let draEvents = Focus.events(for: doubleRightAlt)
+    precondition(draEvents[0].flags.rawValue & 0x0040 == 0x0040 && draEvents[2].flags.rawValue & 0x0040 == 0x0040)
+
+    let doubleFn = Shortcut.doubleTap(63)
+    precondition(doubleFn.keycaps(in: .chinese) == ["fn", "fn"])
+    precondition(doubleFn.spoken(in: .chinese) == "双击fn")
+    precondition(doubleFn.spoken(in: .english) == "Double-tap fn")
+    var fnDelays: [Int] = []
+    Focus.post(Focus.events(for: doubleFn), for: doubleFn, emit: { _ in }) { delay, _ in
+      fnDelays.append(delay)
+    }
+    precondition(fnDelays == [30, 102, 132])
+
+    let doubleF5 = Shortcut.doubleTap(96)
+    precondition(doubleF5.keycaps(in: .chinese) == ["F5", "F5"])
+    let df5Events = Focus.events(for: doubleF5)
+    precondition(df5Events.map(\.type) == [.keyDown, .keyUp, .keyDown, .keyUp])
+    var f5Delays: [Int] = []
+    Focus.post(df5Events, for: doubleF5, emit: { _ in }) { delay, _ in f5Delays.append(delay) }
+    precondition(f5Delays == [28, 100, 128])
+
     precondition(UpdateVersion("0.2.0")! < UpdateVersion("0.2.1")!)
     precondition(UpdateVersion("v0.2.9")! < UpdateVersion("v0.10.0")!)
     precondition(UpdateVersion("mic3-v0.2.0")! == UpdateVersion("0.2.0")!)
@@ -700,7 +755,72 @@ extension MenuApp {
       precondition(DailyMarkdown.render(retroManifest, language: .chinese).contains("已自动过滤 1 处外放回声"))
     }
 
-    print("PASS daily journal VAD, SoundAnalysis neural gate, CoreML diarizer clustering/sentence alignment, two-layer echo deduplication, system audio tap PCM & dual-channel Markdown/summary, streaming gate, DJI import dedup, overlap detection, config migration, Doubao SAUC/Flash & Gemini parsers, effort resolution, API key validation")
+    // 14. CoreAudio music app exclusion matching (main apps, Electron/CEF helpers, WebKit GPU helpers).
+    precondition(MusicAppExclusion.match(bundleID: "com.tencent.QQMusicMac")?.id == "qqmusic")
+    precondition(
+      MusicAppExclusion.match(
+        bundleID: "com.apple.WebKit.GPU", localizedName: "QQ音乐 Graphics and Media")?.id
+        == "qqmusic")
+    precondition(MusicAppExclusion.match(bundleID: "com.spotify.client")?.id == "spotify")
+    precondition(MusicAppExclusion.match(bundleID: "com.spotify.client.helper")?.id == "spotify")
+    precondition(MusicAppExclusion.match(bundleID: "com.apple.Music")?.id == "applemusic")
+    precondition(
+      MusicAppExclusion.match(
+        bundleID: "com.apple.WebKit.GPU", localizedName: "Music Graphics and Media")?.id
+        == "applemusic")
+    precondition(MusicAppExclusion.match(bundleID: "com.netease.163music")?.id == "netease")
+    precondition(MusicAppExclusion.match(bundleID: "com.luna.music")?.id == "soda")
+    precondition(MusicAppExclusion.match(bundleID: "com.google.Chrome") == nil)
+    precondition(MusicAppExclusion.match(bundleID: "com.tencent.xinWeChat") == nil)
+    precondition(MusicAppExclusion.match(bundleID: "com.tencent.tenvideo") == nil)
+    precondition(
+      MusicAppExclusion.match(
+        bundleID: "com.apple.WebKit.GPU", localizedName: "Raycast Graphics and Media") == nil)
+
+    // 15. Neural singing/rap/music rejection across .systemAudio & .liveMic profiles.
+    // Pop/Mandopop song with vocal lyrics (`speech = 0.42`, `singing = 0.52`, `music = 0.85`): rejected on both.
+    let popVocal = NeuralAudioSnapshot(
+      speechConfidence: 0.42, musicConfidence: 0.85, singingConfidence: 0.52, observed: true)
+    precondition(!popVocal.isHumanSpeech(energyDB: -18, currentlyActive: false, profile: .systemAudio))
+    precondition(!popVocal.isHumanSpeech(energyDB: -18, currentlyActive: true, profile: .systemAudio))
+    precondition(!popVocal.isHumanSpeech(energyDB: -24, currentlyActive: false, profile: .liveMic))
+    precondition(!popVocal.isHumanSpeech(energyDB: -24, currentlyActive: true, profile: .liveMic))
+
+    // Rap/spoken-like bridge inside loud song (`speech = 0.52`, `singing = 0.25`, `music = 0.80`): rejected.
+    let rapLyrics = NeuralAudioSnapshot(
+      speechConfidence: 0.52, musicConfidence: 0.80, singingConfidence: 0.25, observed: true)
+    precondition(!rapLyrics.isHumanSpeech(energyDB: -18, currentlyActive: false, profile: .systemAudio))
+    precondition(!rapLyrics.isHumanSpeech(energyDB: -24, currentlyActive: false, profile: .liveMic))
+
+    // Close-talk human voice over light room BGM (`speech = 0.82`, `singing = 0.05`, `music = 0.52`): accepted.
+    let closeTalkOverBGM = NeuralAudioSnapshot(
+      speechConfidence: 0.82, musicConfidence: 0.52, singingConfidence: 0.05, observed: true)
+    precondition(closeTalkOverBGM.isHumanSpeech(energyDB: -18, currentlyActive: false, profile: .liveMic))
+    precondition(closeTalkOverBGM.isHumanSpeech(energyDB: -18, currentlyActive: false, profile: .systemAudio))
+
+    // Clean human speech (`speech = 0.88`, `music = 0.04`): accepted.
+    let cleanSpeech = NeuralAudioSnapshot(
+      speechConfidence: 0.88, musicConfidence: 0.04, singingConfidence: 0.01, observed: true)
+    precondition(cleanSpeech.isHumanSpeech(energyDB: -22, currentlyActive: false, profile: .liveMic))
+    precondition(cleanSpeech.isHumanSpeech(energyDB: -22, currentlyActive: false, profile: .systemAudio))
+
+    // Clip-level music dominance veto: 8 singing windows + 1 brief spoken intro -> vetoed.
+    let mostlySong = Array(repeating: popVocal, count: 8) + [cleanSpeech]
+    precondition(
+      NeuralFileVoiceDetector.isClipDominatedByMusicOrSinging(
+        windows: mostlySong, speechWindowCount: 1, profile: .systemAudio))
+    precondition(
+      NeuralFileVoiceDetector.isClipDominatedByMusicOrSinging(
+        windows: mostlySong, speechWindowCount: 1, profile: .liveMic))
+    let mostlySpeech = Array(repeating: cleanSpeech, count: 8) + [popVocal]
+    precondition(
+      !NeuralFileVoiceDetector.isClipDominatedByMusicOrSinging(
+        windows: mostlySpeech, speechWindowCount: 8, profile: .systemAudio))
+    precondition(
+      !NeuralFileVoiceDetector.isClipDominatedByMusicOrSinging(
+        windows: mostlySpeech, speechWindowCount: 8, profile: .liveMic))
+
+    print("PASS daily journal VAD, SoundAnalysis neural gate & singing rejection, music app exclusion, CoreML diarizer clustering/sentence alignment, two-layer echo deduplication, system audio tap PCM & dual-channel Markdown/summary, streaming gate, DJI import dedup, overlap detection, config migration, Doubao SAUC/Flash & Gemini parsers, effort resolution, API key validation")
   }
 
   // --render also exercises the real Metal pipeline instead of accepting the fallback image.

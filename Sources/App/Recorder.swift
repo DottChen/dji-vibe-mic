@@ -31,10 +31,18 @@ struct ShortcutRecorder: NSViewRepresentable {
 
   final class RecorderButton: NSButton {
     var config: ShortcutRecorder?
+    private struct PendingTap {
+      let key: CGKeyCode
+      let shortcut: Shortcut
+      let timer: DispatchWorkItem
+    }
+    private static let doubleTapWindow: TimeInterval = 0.42
     private var monitor: Any?
     private var heldSided: SidedModifiers = []
     private var peakSided: SidedModifiers = []
     private var chordAborted = false
+    private var pendingTap: PendingTap?
+    private var doubleTapCandidate: CGKeyCode?
     private enum Issue { case missingModifier, conflict }
     private var issue: Issue?
 
@@ -177,6 +185,12 @@ struct ShortcutRecorder: NSViewRepresentable {
             case .missingModifier: language.text("字母/数字键请搭配修饰键", "Add modifier key")
             case .conflict: language.text("快捷键已占用", "Already used")
             }
+        } else if let pending = pendingTap {
+          let cap = pending.shortcut.keycaps(in: language).joined()
+          title = language.text("\(cap) · 再按一次双击", "\(cap) · tap again (×2)")
+        } else if let candidate = doubleTapCandidate, !heldSided.isEmpty {
+          let cap = Shortcut(candidate).keycaps(in: language).joined()
+          title = "\(cap) \(cap)…"
         } else if !heldSided.isEmpty {
           let preview = liveSidedPreview(heldSided, in: language)
           title = preview + "…"
@@ -191,8 +205,8 @@ struct ShortcutRecorder: NSViewRepresentable {
         setAccessibilityLabel(
           language.text("修改快捷键，当前为\(spoken)", "Change shortcut, currently \(spoken)"))
         toolTip = language.text(
-          "点按后录入任意快捷键：支持区分左/右 ⌘⌥⌃⇧、Fn、功能键、数字键及多键组合",
-          "Click to record any shortcut: supports Left/Right ⌘⌥⌃⇧, Fn, F-keys, numbers, and multi-key combos.")
+          "点按后录入任意快捷键：支持区分左/右 ⌘⌥⌃⇧、Fn、功能键、数字键、组合键，以及双击修饰键或 F 键",
+          "Click to record any shortcut: supports Left/Right ⌘⌥⌃⇧, Fn, F-keys, numbers, combos, and double-tap modifiers or F-keys.")
       }
       setAccessibilityHelp(toolTip)
       needsDisplay = true
@@ -262,6 +276,8 @@ struct ShortcutRecorder: NSViewRepresentable {
       NotificationCenter.default.removeObserver(
         self, name: NSWindow.didResignKeyNotification, object: nil)
       self.monitor = nil
+      cancelPendingTap()
+      doubleTapCandidate = nil
       heldSided = []
       peakSided = []
       chordAborted = false
@@ -271,6 +287,25 @@ struct ShortcutRecorder: NSViewRepresentable {
         window.makeFirstResponder(nil)
       }
       config?.onRecording(false)
+    }
+
+    private func beginPendingTap(key: CGKeyCode, shortcut: Shortcut) {
+      cancelPendingTap()
+      let item = DispatchWorkItem { [weak self] in
+        MainActor.assumeIsolated {
+          guard let self, self.monitor != nil, self.pendingTap?.key == key else { return }
+          self.pendingTap = nil
+          self.commit(shortcut)
+        }
+      }
+      pendingTap = PendingTap(key: key, shortcut: shortcut, timer: item)
+      updateLabel()
+      DispatchQueue.main.asyncAfter(deadline: .now() + Self.doubleTapWindow, execute: item)
+    }
+
+    private func cancelPendingTap() {
+      pendingTap?.timer.cancel()
+      pendingTap = nil
     }
 
     private func rawEventFlags(from event: NSEvent) -> UInt64 {
@@ -318,9 +353,21 @@ struct ShortcutRecorder: NSViewRepresentable {
           return
         }
 
+        doubleTapCandidate = nil
         chordAborted = !heldSided.isEmpty
         peakSided = []
 
+        if activeSided.isEmpty && Shortcut.functionKeyCodes.contains(key) {
+          if let pending = pendingTap, pending.key == key {
+            cancelPendingTap()
+            commit(Shortcut.doubleTap(key))
+          } else {
+            beginPendingTap(key: key, shortcut: Shortcut(key))
+          }
+          return
+        }
+
+        cancelPendingTap()
         if activeSided.isEmpty {
           commit(Shortcut(key))
         } else {
@@ -337,9 +384,24 @@ struct ShortcutRecorder: NSViewRepresentable {
         }
 
         if isDown {
+          if heldSided.isEmpty {
+            if let pending = pendingTap, pending.key == key {
+              cancelPendingTap()
+              doubleTapCandidate = key
+            } else {
+              cancelPendingTap()
+              doubleTapCandidate = nil
+            }
+          } else {
+            cancelPendingTap()
+            doubleTapCandidate = nil
+          }
           heldSided.insert(spec.bit)
           if !chordAborted {
             peakSided.insert(spec.bit)
+          }
+          if peakSided.count > 1 {
+            doubleTapCandidate = nil
           }
           updateLabel()
         } else {
@@ -347,14 +409,20 @@ struct ShortcutRecorder: NSViewRepresentable {
           if heldSided.isEmpty {
             let captured = peakSided
             let aborted = chordAborted
+            let candidate = doubleTapCandidate
             peakSided = []
             chordAborted = false
+            doubleTapCandidate = nil
             guard !aborted, !captured.isEmpty else {
               updateLabel()
               return
             }
             if captured.count == 1, let single = captured.activeSpecs.first {
-              commit(Shortcut(single.keyCode))
+              if candidate == single.keyCode {
+                commit(Shortcut.doubleTap(single.keyCode))
+              } else {
+                beginPendingTap(key: single.keyCode, shortcut: Shortcut(single.keyCode))
+              }
             } else {
               commit(Shortcut.modifierChord(sided: captured))
             }

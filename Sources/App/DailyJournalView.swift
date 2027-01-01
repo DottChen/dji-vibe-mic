@@ -317,6 +317,38 @@ struct DailyJournalPane: View {
         .padding(.horizontal, 14)
         .frame(height: 52)
 
+        if enabled {
+          FormDivider(inset: 14)
+          HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+              Text(lang.text("自动排除音乐软件", "Exclude Music Players"))
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(Studio.white)
+                .lineLimit(1)
+              Text(excludedMusicSubtitle)
+                .font(.system(size: 11))
+                .foregroundStyle(
+                  journal.config.excludeMusicApps && !journal.excludedMusicApps.isEmpty
+                    ? Studio.secondary : Studio.tertiary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            }
+            Spacer(minLength: 8)
+            Toggle(
+              lang.text("自动排除音乐软件", "Exclude Music Players"),
+              isOn: Binding(
+                get: { journal.config.excludeMusicApps },
+                set: { journal.setExcludeMusicApps($0) })
+            )
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .controlSize(.small)
+            .accessibilityIdentifier("daily.excludeMusicApps")
+          }
+          .padding(.horizontal, 14)
+          .frame(height: 44)
+        }
+
         if let sysError, enabled {
           FormDivider(inset: 14)
           HStack(spacing: 8) {
@@ -334,6 +366,19 @@ struct DailyJournalPane: View {
         }
       }
     }
+  }
+
+  private var excludedMusicSubtitle: String {
+    if journal.config.excludeMusicApps, !journal.excludedMusicApps.isEmpty {
+      let sep = lang == .chinese ? "、" : ", "
+      let names = journal.excludedMusicApps
+        .map { lang == .chinese ? $0.nameZH : $0.nameEN }
+        .joined(separator: sep)
+      return lang.text("已自动屏蔽：\(names)", "Actively muted: \(names)")
+    }
+    return lang.text(
+      "QQ 音乐、Spotify、Apple Music、网易云等（同时过滤歌曲演唱人声）",
+      "QQ Music, Spotify, Apple Music, NetEase, etc. (+ singing vocal filter)")
   }
 
   private var steadyStatusStrip: some View {

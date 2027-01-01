@@ -79,7 +79,8 @@ actor DailyPipelineActor {
         inputURL: chunk.url,
         fileStartDate: chunk.startDate,
         outputDirectory: workDir,
-        prefix: clipPrefix)
+        prefix: clipPrefix,
+        profile: isSystem ? .systemAudio : .liveMic)
       guard !clips.isEmpty else {
         report(ProgressUpdate(phase: .idle, status: "", dayKey: dayKey, manifest: nil, error: nil))
         return manifest
@@ -511,6 +512,7 @@ final class DailyJournal: ObservableObject {
   @Published private(set) var systemAudioLevel: Float = 0
   @Published private(set) var systemAudioVoiceActive = false
   @Published private(set) var systemAudioError: String?
+  @Published private(set) var excludedMusicApps: [MusicAppExclusion.Rule] = []
   @Published private(set) var diarizerModelState: LocalDiarizerModelState
   @Published private(set) var isVoiceActive = false
   @Published private(set) var liveLevel: Float = 0
@@ -749,6 +751,18 @@ final class DailyJournal: ObservableObject {
       let dayKey = activeCaptureDayKey ?? todayDayKey
       sessionHadChunks = false
       scheduleSummarize(dayKey: dayKey, forceRetranscribe: false, forceSummarize: false)
+    }
+  }
+
+  func setExcludeMusicApps(_ enabled: Bool) {
+    guard config.excludeMusicApps != enabled else { return }
+    config.excludeMusicApps = enabled
+    saveConfig()
+    if !enabled {
+      excludedMusicApps = []
+    }
+    if !preview && isCapturingSystemAudio {
+      systemCapture.setExcludeMusicApps(enabled)
     }
   }
 
@@ -1003,6 +1017,7 @@ final class DailyJournal: ObservableObject {
       systemAudioVoiceActive = false
       systemAudioLevel = 0
       systemAudioState = .inactive
+      excludedMusicApps = []
       updateAggregatedMeters()
       systemCapture.stop()
     } else if !shouldCaptureSystem {
@@ -1070,6 +1085,7 @@ final class DailyJournal: ObservableObject {
 
     systemCapture.start(
       workDirectory: stagingDir,
+      excludeMusicApps: config.excludeMusicApps,
       onChunkReady: { [weak self] chunk in
         DispatchQueue.main.async { self?.handleCompletedChunk(chunk, source: .systemAudio) }
       },
@@ -1091,6 +1107,12 @@ final class DailyJournal: ObservableObject {
           self.systemAudioError = nil
         }
       },
+      onExcludedAppsChanged: { [weak self] apps in
+        DispatchQueue.main.async {
+          guard let self else { return }
+          self.excludedMusicApps = apps
+        }
+      },
       onError: { [weak self] message in
         DispatchQueue.main.async {
           guard let self else { return }
@@ -1099,6 +1121,7 @@ final class DailyJournal: ObservableObject {
           self.isCapturingSystemAudio = false
           self.systemAudioLevel = 0
           self.systemAudioVoiceActive = false
+          self.excludedMusicApps = []
           self.updateAggregatedMeters()
         }
       })

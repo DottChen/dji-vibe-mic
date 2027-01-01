@@ -1,7 +1,142 @@
 import AVFoundation
 import Accelerate
+import AppKit
 import CoreAudio
+import Darwin
 import Foundation
+
+/// Identifies dedicated macOS music players (QQ Music, Spotify, Apple Music, NetEase Cloud Music, etc.)
+/// across main bundles, Electron/CEF helpers, parent PIDs, and launchd-spawned WebKit GPU helpers so
+/// CoreAudio Process Tap can exclude them cleanly without touching meetings, calls, or browser talks.
+nonisolated enum MusicAppExclusion {
+  struct Rule: Sendable {
+    let id: String
+    let nameZH: String
+    let nameEN: String
+    let bundlePrefixes: [String]
+    let webKitNamePrefixes: [String]
+  }
+
+  static let rules: [Rule] = [
+    Rule(
+      id: "qqmusic", nameZH: "QQ音乐", nameEN: "QQ Music",
+      bundlePrefixes: ["com.tencent.qqmusic"],
+      webKitNamePrefixes: ["qq音乐", "qqmusic"]),
+    Rule(
+      id: "spotify", nameZH: "Spotify", nameEN: "Spotify",
+      bundlePrefixes: ["com.spotify."],
+      webKitNamePrefixes: ["spotify"]),
+    Rule(
+      id: "applemusic", nameZH: "Apple Music", nameEN: "Apple Music",
+      bundlePrefixes: ["com.apple.music", "com.apple.itunes"],
+      webKitNamePrefixes: ["music ", "音乐 "]),
+    Rule(
+      id: "netease", nameZH: "网易云音乐", nameEN: "NetEase Music",
+      bundlePrefixes: ["com.netease.163music"],
+      webKitNamePrefixes: ["网易云音乐", "neteasemusic"]),
+    Rule(
+      id: "soda", nameZH: "汽水音乐", nameEN: "Soda Music",
+      bundlePrefixes: ["com.luna.music", "com.bytedance.luna", "com.soda.music"],
+      webKitNamePrefixes: ["汽水音乐", "soda music"]),
+    Rule(
+      id: "kugou", nameZH: "酷狗音乐", nameEN: "KuGou Music",
+      bundlePrefixes: ["com.kugou."],
+      webKitNamePrefixes: ["酷狗音乐", "kugou"]),
+    Rule(
+      id: "kuwo", nameZH: "酷我音乐", nameEN: "KuWo Music",
+      bundlePrefixes: ["com.kuwo."],
+      webKitNamePrefixes: ["酷我音乐", "kuwo"]),
+    Rule(
+      id: "tidal", nameZH: "TIDAL", nameEN: "TIDAL",
+      bundlePrefixes: ["com.tidal."],
+      webKitNamePrefixes: ["tidal "]),
+    Rule(
+      id: "ytmusic", nameZH: "YouTube Music", nameEN: "YouTube Music",
+      bundlePrefixes: ["com.github.th-ch.youtube-music", "app.ytmdesktop.", "com.pear.youtube-music"],
+      webKitNamePrefixes: ["youtube music"]),
+    Rule(
+      id: "deezer", nameZH: "Deezer", nameEN: "Deezer",
+      bundlePrefixes: ["com.deezer."],
+      webKitNamePrefixes: ["deezer"]),
+    Rule(
+      id: "amazonmusic", nameZH: "Amazon Music", nameEN: "Amazon Music",
+      bundlePrefixes: ["com.amazon.music"],
+      webKitNamePrefixes: ["amazon music"]),
+    Rule(
+      id: "soundcloud", nameZH: "SoundCloud", nameEN: "SoundCloud",
+      bundlePrefixes: ["com.soundcloud."],
+      webKitNamePrefixes: ["soundcloud"]),
+    Rule(
+      id: "vox", nameZH: "VOX", nameEN: "VOX",
+      bundlePrefixes: ["com.coppertino.vox"],
+      webKitNamePrefixes: []),
+    Rule(
+      id: "audirvana", nameZH: "Audirvana", nameEN: "Audirvana",
+      bundlePrefixes: ["com.audirvana."],
+      webKitNamePrefixes: []),
+    Rule(
+      id: "doppler", nameZH: "Doppler", nameEN: "Doppler",
+      bundlePrefixes: ["co.brushedtype.doppler"],
+      webKitNamePrefixes: []),
+    Rule(
+      id: "swinsian", nameZH: "Swinsian", nameEN: "Swinsian",
+      bundlePrefixes: ["com.swinsian."],
+      webKitNamePrefixes: []),
+  ]
+
+  private static func matchesBundle(_ bundleID: String, rule: Rule) -> Bool {
+    let low = bundleID.lowercased()
+    guard !low.isEmpty else { return false }
+    for prefix in rule.bundlePrefixes {
+      if prefix.hasSuffix(".") {
+        if low.hasPrefix(prefix) { return true }
+      } else {
+        if low == prefix || low.hasPrefix(prefix + ".") || low.hasPrefix(prefix + "mac")
+          || low.hasPrefix(prefix + "-")
+        {
+          return true
+        }
+      }
+    }
+    return false
+  }
+
+  /// Pure matching function for unit tests & live CoreAudio process filtering.
+  static func match(
+    bundleID: String,
+    parentBundleID: String = "",
+    localizedName: String = ""
+  ) -> Rule? {
+    for rule in rules {
+      if matchesBundle(bundleID, rule: rule) || matchesBundle(parentBundleID, rule: rule) {
+        return rule
+      }
+    }
+    // WebKit GPU / WebContent helpers (e.g. "QQ音乐 Graphics and Media") are spawned by launchd
+    // with bundleID `com.apple.WebKit.GPU` and carry the host app name in localizedName.
+    let lowBundle = bundleID.lowercased()
+    if lowBundle.isEmpty || lowBundle.hasPrefix("com.apple.webkit.") {
+      let lowName = localizedName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if !lowName.isEmpty {
+        for rule in rules {
+          for prefix in rule.webKitNamePrefixes where lowName.hasPrefix(prefix) {
+            return rule
+          }
+        }
+      }
+    }
+    return nil
+  }
+
+  static func parentPID(of pid: pid_t) -> pid_t? {
+    guard pid > 1 else { return nil }
+    var info = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.stride)
+    let got = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
+    guard got == size, info.pbi_ppid > 1 else { return nil }
+    return pid_t(info.pbi_ppid)
+  }
+}
 
 nonisolated enum SystemAudioState: Equatable, Sendable {
   case inactive
@@ -31,10 +166,15 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
   private var tapFormat = AudioStreamBasicDescription()
 
   private var defaultOutputListener: AudioObjectPropertyListenerBlock?
+  private var processListListener: AudioObjectPropertyListenerBlock?
   private var watchedOutputDeviceID: AudioObjectID = AudioObjectID(kAudioObjectUnknown)
   private var sampleRateListener: AudioObjectPropertyListenerBlock?
   private var rebuildWork: DispatchWorkItem?
   private var idleTimer: DispatchSourceTimer?
+
+  private var excludeMusicApps = true
+  private var activeExcludedProcessIDs: Set<AudioObjectID> = []
+  private var lastReportedMusicApps: [MusicAppExclusion.Rule] = []
 
   private var gate = StreamingVoiceGate()
   private var neuralTracker: LiveNeuralSpeechTracker?
@@ -56,6 +196,7 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
   private var onMeter: (@Sendable (Float, Bool) -> Void)?
   private var onRawElapsed: (@Sendable (Double, Date) -> Void)?
   private var onSignalConfirmed: (@Sendable () -> Void)?
+  private var onExcludedAppsChanged: (@Sendable ([MusicAppExclusion.Rule]) -> Void)?
   private var onError: (@Sendable (String) -> Void)?
 
   private static let systemObject = AudioObjectID(kAudioObjectSystemObject)
@@ -64,19 +205,23 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
 
   func start(
     workDirectory: URL,
+    excludeMusicApps: Bool = true,
     onChunkReady: @escaping @Sendable (CompletedLiveChunk) -> Void,
     onMeter: @escaping @Sendable (Float, Bool) -> Void,
     onRawElapsed: @escaping @Sendable (Double, Date) -> Void,
     onSignalConfirmed: @escaping @Sendable () -> Void,
+    onExcludedAppsChanged: @escaping @Sendable ([MusicAppExclusion.Rule]) -> Void = { _ in },
     onError: @escaping @Sendable (String) -> Void
   ) {
     queue.async { [self] in
       stopLocked()
       self.workDir = workDirectory
+      self.excludeMusicApps = excludeMusicApps
       self.onChunkReady = onChunkReady
       self.onMeter = onMeter
       self.onRawElapsed = onRawElapsed
       self.onSignalConfirmed = onSignalConfirmed
+      self.onExcludedAppsChanged = onExcludedAppsChanged
       self.onError = onError
       self.gate = StreamingVoiceGate()
       self.neuralTracker = LiveNeuralSpeechTracker(format: Self.format16k)
@@ -85,6 +230,8 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
       self.lastActiveAudioMark = nil
       self.accumulatedActiveRawSeconds = 0
       self.accumulatedRawAnchor = nil
+      self.activeExcludedProcessIDs = []
+      self.lastReportedMusicApps = []
 
       do {
         try FileManager.default.createDirectory(
@@ -102,6 +249,15 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
     }
   }
 
+  func setExcludeMusicApps(_ enabled: Bool) {
+    queue.async { [self] in
+      guard self.excludeMusicApps != enabled else { return }
+      self.excludeMusicApps = enabled
+      guard self.running else { return }
+      self.scheduleRebuildLocked(delay: 0.25)
+    }
+  }
+
   func stop(completion: (@Sendable () -> Void)? = nil) {
     queue.async { [self] in
       stopLocked()
@@ -114,8 +270,14 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
   private func startTapLocked() throws {
     tearDownCoreAudioLocked()
 
-    let excluded: [AudioObjectID] = Self.selfAudioProcessObjectID().map { [$0] } ?? []
-    let tapDesc = CATapDescription(stereoGlobalTapButExcludeProcesses: excluded)
+    let resolved = Self.resolveExcludedProcesses(excludeMusicApps: excludeMusicApps)
+    activeExcludedProcessIDs = Set(resolved.objectIDs)
+    if resolved.musicApps.map(\.id) != lastReportedMusicApps.map(\.id) {
+      lastReportedMusicApps = resolved.musicApps
+      onExcludedAppsChanged?(resolved.musicApps)
+    }
+
+    let tapDesc = CATapDescription(stereoGlobalTapButExcludeProcesses: resolved.objectIDs)
     tapDesc.name = "VibeMic System Audio"
     tapDesc.isPrivate = true
     tapDesc.muteBehavior = .unmuted
@@ -270,7 +432,27 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
       mElement: kAudioObjectPropertyElementMain)
     AudioObjectAddPropertyListenerBlock(Self.systemObject, &outAddr, queue, outBlock)
 
+    let procBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+      self?.queue.async { [weak self] in
+        self?.handleProcessListChangedLocked()
+      }
+    }
+    processListListener = procBlock
+    var procAddr = AudioObjectPropertyAddress(
+      mSelector: kAudioHardwarePropertyProcessObjectList,
+      mScope: kAudioObjectPropertyScopeGlobal,
+      mElement: kAudioObjectPropertyElementMain)
+    AudioObjectAddPropertyListenerBlock(Self.systemObject, &procAddr, queue, procBlock)
+
     attachSampleRateListenerToCurrentOutputLocked()
+  }
+
+  private func handleProcessListChangedLocked() {
+    guard running, excludeMusicApps else { return }
+    let next = Self.resolveExcludedProcesses(excludeMusicApps: true)
+    let nextSet = Set(next.objectIDs)
+    guard nextSet != activeExcludedProcessIDs else { return }
+    scheduleRebuildLocked(delay: 0.35)
   }
 
   private func attachSampleRateListenerToCurrentOutputLocked() {
@@ -313,10 +495,18 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
       AudioObjectRemovePropertyListenerBlock(Self.systemObject, &outAddr, queue, block)
       defaultOutputListener = nil
     }
+    if let block = processListListener {
+      var procAddr = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyProcessObjectList,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+      AudioObjectRemovePropertyListenerBlock(Self.systemObject, &procAddr, queue, block)
+      processListListener = nil
+    }
     detachSampleRateListenerLocked()
   }
 
-  private func scheduleRebuildLocked() {
+  private func scheduleRebuildLocked(delay: TimeInterval = 0.65) {
     guard running else { return }
     rebuildWork?.cancel()
     let work = DispatchWorkItem { [weak self] in
@@ -332,7 +522,7 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
       }
     }
     rebuildWork = work
-    queue.asyncAfter(deadline: .now() + 0.65, execute: work)
+    queue.asyncAfter(deadline: .now() + delay, execute: work)
   }
 
   // MARK: - Idle Watchdog (handles TapAutoStart pausing when playback stops)
@@ -392,7 +582,7 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
     neuralTracker?.analyze(samples16k)
     let neuralSnapshot = neuralTracker?.current
 
-    let events = gate.feed(samples16k, now: now, neural: neuralSnapshot)
+    let events = gate.feed(samples16k, now: now, neural: neuralSnapshot, profile: .systemAudio)
     for event in events { handleGateEventLocked(event) }
 
     if now.timeIntervalSince(lastMeterUpdate) >= 0.12 {
@@ -488,6 +678,11 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
     }
     running = false
     AcousticEchoGuard.shared.setSystemCaptureActive(false)
+    activeExcludedProcessIDs = []
+    if !lastReportedMusicApps.isEmpty {
+      lastReportedMusicApps = []
+      onExcludedAppsChanged?([])
+    }
     idleTimer?.cancel()
     idleTimer = nil
     removeDeviceListenersLocked()
@@ -617,6 +812,89 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
   }
 
   // MARK: - CoreAudio Property Helpers
+
+  /// Resolves CoreAudio process objects to exclude from the global tap: always excludes VibeMic
+  /// itself, and when `excludeMusicApps` is enabled excludes all running music players + helpers.
+  static func resolveExcludedProcesses(
+    excludeMusicApps: Bool
+  ) -> (objectIDs: [AudioObjectID], musicApps: [MusicAppExclusion.Rule]) {
+    var excluded: [AudioObjectID] = []
+    var seen: Set<AudioObjectID> = []
+    if let selfID = selfAudioProcessObjectID() {
+      excluded.append(selfID)
+      seen.insert(selfID)
+    }
+    guard excludeMusicApps else { return (excluded, []) }
+
+    var musicApps: [MusicAppExclusion.Rule] = []
+    var seenRuleIDs: Set<String> = []
+    for obj in allAudioProcessObjectIDs() {
+      guard !seen.contains(obj) else { continue }
+      let caBundle = processBundleID(for: obj) ?? ""
+      let pid = processPID(for: obj)
+      let runningApp = pid.flatMap { NSRunningApplication(processIdentifier: $0) }
+      let appBundle = runningApp?.bundleIdentifier ?? ""
+      let localizedName = runningApp?.localizedName ?? ""
+      let parentBundle: String = {
+        guard let pid, let ppid = MusicAppExclusion.parentPID(of: pid) else { return "" }
+        return NSRunningApplication(processIdentifier: ppid)?.bundleIdentifier ?? ""
+      }()
+
+      let effectiveBundle = !caBundle.isEmpty ? caBundle : appBundle
+      if let rule = MusicAppExclusion.match(
+        bundleID: effectiveBundle, parentBundleID: parentBundle, localizedName: localizedName)
+      {
+        excluded.append(obj)
+        seen.insert(obj)
+        if seenRuleIDs.insert(rule.id).inserted {
+          musicApps.append(rule)
+        }
+      }
+    }
+    return (excluded, musicApps)
+  }
+
+  private static func allAudioProcessObjectIDs() -> [AudioObjectID] {
+    var addr = AudioObjectPropertyAddress(
+      mSelector: kAudioHardwarePropertyProcessObjectList,
+      mScope: kAudioObjectPropertyScopeGlobal,
+      mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(systemObject, &addr, 0, nil, &size) == noErr, size > 0
+    else { return [] }
+    let count = Int(size) / MemoryLayout<AudioObjectID>.stride
+    var objects = [AudioObjectID](repeating: AudioObjectID(kAudioObjectUnknown), count: count)
+    guard AudioObjectGetPropertyData(systemObject, &addr, 0, nil, &size, &objects) == noErr else {
+      return []
+    }
+    return objects.filter { $0 != AudioObjectID(kAudioObjectUnknown) }
+  }
+
+  private static func processPID(for objectID: AudioObjectID) -> pid_t? {
+    var addr = AudioObjectPropertyAddress(
+      mSelector: kAudioProcessPropertyPID,
+      mScope: kAudioObjectPropertyScopeGlobal,
+      mElement: kAudioObjectPropertyElementMain)
+    var pid: pid_t = 0
+    var size = UInt32(MemoryLayout<pid_t>.size)
+    guard AudioObjectGetPropertyData(objectID, &addr, 0, nil, &size, &pid) == noErr, pid > 0 else {
+      return nil
+    }
+    return pid
+  }
+
+  private static func processBundleID(for objectID: AudioObjectID) -> String? {
+    var addr = AudioObjectPropertyAddress(
+      mSelector: kAudioProcessPropertyBundleID,
+      mScope: kAudioObjectPropertyScopeGlobal,
+      mElement: kAudioObjectPropertyElementMain)
+    var value: Unmanaged<CFString>?
+    var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+    guard AudioObjectGetPropertyData(objectID, &addr, 0, nil, &size, &value) == noErr else {
+      return nil
+    }
+    return value?.takeRetainedValue() as String?
+  }
 
   private static func selfAudioProcessObjectID() -> AudioObjectID? {
     var pid = ProcessInfo.processInfo.processIdentifier

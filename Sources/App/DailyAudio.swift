@@ -277,13 +277,15 @@ nonisolated enum VoiceTrimmer {
     fileStartDate: Date,
     outputDirectory: URL,
     prefix: String,
+    profile: NeuralSpeechProfile = .liveMic,
     config: VoiceActivityConfig = VoiceActivityConfig()
   ) throws -> (clips: [TrimmedVoiceClip], totalRawDuration: Double) {
     // Prefer macOS native SoundAnalysis neural human-speech detection so background music,
-    // typing, and fans are cleanly rejected; fall back to DSP energy VAD only if SoundAnalysis fails.
+    // singing/rap lyrics, typing, and fans are cleanly rejected; fall back to DSP energy VAD
+    // only if SoundAnalysis fails.
     let (spans, totalDuration): ([VoiceSpan], Double)
     if let neuralResult = try? NeuralFileVoiceDetector.detectSpeechSpans(
-      inFile: inputURL, config: config)
+      inFile: inputURL, profile: profile, config: config)
     {
       (spans, totalDuration) = neuralResult
     } else {

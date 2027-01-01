@@ -449,6 +449,7 @@ nonisolated struct DailyConfig: Codable, Equatable, Sendable {
 
   var enabled: Bool = false
   var captureSystemAudio: Bool = false
+  var excludeMusicApps: Bool = true
   var storagePath: String = Self.defaultStoragePath
   var autoImportInternal: Bool = true
   var autoSummarize: Bool = true
@@ -490,7 +491,7 @@ nonisolated struct DailyConfig: Codable, Equatable, Sendable {
   }
 
   enum CodingKeys: String, CodingKey {
-    case enabled, captureSystemAudio, storagePath, autoImportInternal, autoSummarize
+    case enabled, captureSystemAudio, excludeMusicApps, storagePath, autoImportInternal, autoSummarize
     case transcriptionProvider, transcriptionLocale, enableSpeakerDiarization
     case transcriptionDoubaoModel, transcriptionGeminiModel, transcriptionOpenAIModel
     case summaryProvider, summaryEffort
@@ -503,6 +504,7 @@ nonisolated struct DailyConfig: Codable, Equatable, Sendable {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? false
     captureSystemAudio = (try? c.decode(Bool.self, forKey: .captureSystemAudio)) ?? false
+    excludeMusicApps = (try? c.decode(Bool.self, forKey: .excludeMusicApps)) ?? true
     storagePath = (try? c.decode(String.self, forKey: .storagePath)) ?? Self.defaultStoragePath
     autoImportInternal = (try? c.decode(Bool.self, forKey: .autoImportInternal)) ?? true
     autoSummarize = (try? c.decode(Bool.self, forKey: .autoSummarize)) ?? true

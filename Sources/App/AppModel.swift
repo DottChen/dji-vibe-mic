@@ -512,7 +512,7 @@ final class AppModel: ObservableObject {
     let global = isGlobalAction(action, key: key)
     return Focus.current(
       since: time,
-      forFn: key == Shortcut(63),
+      forFn: key.key == 63 && key.standalone != nil,
       forModifierChord: key.isModifierChord || key.standalone != nil,
       forGlobalKey: global,
       forReturn: key == Shortcut(36))
@@ -527,7 +527,9 @@ final class AppModel: ObservableObject {
       event = .inputChanged
       return
     }
-    if key == Shortcut(63) {
+    if key.isDoubleTap {
+      nextSend = uptimeMS() + 150
+    } else if key == Shortcut(63) {
       nextSend = uptimeMS() + 25
     } else if key.isModifierChord || key.standalone != nil {
       nextSend = uptimeMS() + 20

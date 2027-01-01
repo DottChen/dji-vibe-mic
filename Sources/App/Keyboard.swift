@@ -22,10 +22,15 @@ extension Shortcut {
 
   func keycaps(in language: AppLanguage) -> [String] {
     if standalone != nil {
-      if key == 63 { return ["fn"] }
-      if let spec = SidedModifiers.spec(forKeyCode: key) {
-        return [Self.sidedCap(spec, in: language)]
+      let cap: String
+      if key == 63 {
+        cap = "fn"
+      } else if let spec = SidedModifiers.spec(forKeyCode: key) {
+        cap = Self.sidedCap(spec, in: language)
+      } else {
+        cap = translatedKey(in: language)
       }
+      return isDoubleTap ? [cap, cap] : [cap]
     }
     var caps: [String] = []
     if hasExplicitSides {
@@ -52,7 +57,11 @@ extension Shortcut {
       118: "F4", 119: "↘", 120: "F2", 121: "⇟", 122: "F1",
       123: "←", 124: "→", 125: "↓", 126: "↑",
     ]
-    return caps + [symbols[key] ?? translatedKey(in: language)]
+    let mainCap = symbols[key] ?? translatedKey(in: language)
+    if isDoubleTap && caps.isEmpty {
+      return [mainCap, mainCap]
+    }
+    return caps + [mainCap]
   }
 
   /// VoiceOver should pronounce a shortcut even when its punctuation
@@ -67,7 +76,12 @@ extension Shortcut {
       "←": language.text("向左", "Left Arrow"), "→": language.text("向右", "Right Arrow"),
       "↓": language.text("向下", "Down Arrow"), "↑": language.text("向上", "Up Arrow"),
     ]
-    return keycaps(in: language).map { cap in
+    let caps = keycaps(in: language)
+    if isDoubleTap, let first = caps.first {
+      let base = first.map { names[$0] ?? String($0) }.joined()
+      return language.text("双击\(base)", "Double-tap \(base)")
+    }
+    return caps.map { cap in
       cap.map { names[$0] ?? String($0) }.joined()
     }.joined(separator: language.text("，", ", "))
   }
@@ -327,6 +341,17 @@ struct Focus {
     emit: @escaping (CGEvent) -> Void,
     later: (Int, @escaping @MainActor () -> Void) -> Void
   ) {
+    if shortcut.isDoubleTap, sequence.count == 4 {
+      let holdMS = shortcut.key == 63 ? 30 : 28
+      let gapMS = 72
+      let secondDownMS = holdMS + gapMS
+      let secondUpMS = secondDownMS + holdMS
+      emit(sequence[0])
+      later(holdMS) { emit(sequence[1]) }
+      later(secondDownMS) { emit(sequence[2]) }
+      later(secondUpMS) { emit(sequence[3]) }
+      return
+    }
     let usesModifierPulse = shortcut.standalone != nil || shortcut.isModifierChord
     guard usesModifierPulse,
       sequence.count >= 2, sequence.count.isMultiple(of: 2)
@@ -353,7 +378,7 @@ struct Focus {
     if recheck {
       guard
         let end = Self.current(
-          forFn: globalTrigger && shortcut == Shortcut(63),
+          forFn: globalTrigger && shortcut.key == 63 && shortcut.standalone != nil,
           forModifierChord: globalTrigger && (shortcut.isModifierChord || shortcut.standalone != nil),
           forGlobalKey: globalTrigger && allowedGlobal,
           forReturn: shortcut == Shortcut(36)), pid == end.pid,

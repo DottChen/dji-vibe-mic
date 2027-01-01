@@ -426,7 +426,8 @@ nonisolated final class StreamingVoiceGate {
   func feed(
     _ samples: [Float],
     now: Date = Date(),
-    neural: NeuralAudioSnapshot? = nil
+    neural: NeuralAudioSnapshot? = nil,
+    profile: NeuralSpeechProfile = .liveMic
   ) -> [Output] {
     guard !samples.isEmpty else { return [] }
     pendingSamples.append(contentsOf: samples)
@@ -443,7 +444,7 @@ nonisolated final class StreamingVoiceGate {
       let isSpeech: Bool
       if let neural {
         isSpeech = neural.isHumanSpeech(
-          energyDB: result.speechDB, currentlyActive: state == .active)
+          energyDB: result.speechDB, currentlyActive: state == .active, profile: profile)
       } else {
         isSpeech = result.isSpeech
       }
