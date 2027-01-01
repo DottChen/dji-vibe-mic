@@ -531,6 +531,9 @@ final class DailyJournal: ObservableObject {
   private let pipeline = DailyPipelineActor()
   private let capture = LiveMicCapture()
   private let systemCapture = SystemAudioCapture()
+  private let speakerRefTap = SpeakerReferenceTap()
+  private var isRunningSpeakerRefTap = false
+  private var systemAudioPermissionConfirmed = false
   private var micLevel: Float = 0
   private var micVoiceActive = false
   private var transmitterConnected = false
@@ -544,6 +547,7 @@ final class DailyJournal: ObservableObject {
   private var clearNoticeWork: DispatchWorkItem?
   private static let minPhaseHoldSeconds: TimeInterval = 1.6
   private static let settleGraceSeconds: TimeInterval = 0.75
+  private static let systemAudioPermissionConfirmedKey = "daily.systemAudioPermissionConfirmed"
 
   init(
     preview: Bool,
@@ -561,6 +565,8 @@ final class DailyJournal: ObservableObject {
       loaded.captureSystemAudio = true
     }
     self.config = loaded
+    self.systemAudioPermissionConfirmed =
+      preview ? true : (defaults?.bool(forKey: Self.systemAudioPermissionConfirmedKey) ?? false)
     self.micAuthorized =
       preview ? true : AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     self.diarizerModelState =
@@ -762,8 +768,9 @@ final class DailyJournal: ObservableObject {
       excludedMusicApps = []
     }
     if !preview && isCapturingSystemAudio {
-      systemCapture.setExcludeMusicApps(enabled)
+      systemCapture.setExcludeMusicApps(enabled, feedsEchoReference: !enabled)
     }
+    syncSpeakerReferenceTap()
   }
 
   func openSystemAudioPrivacySettings() {
@@ -929,12 +936,14 @@ final class DailyJournal: ObservableObject {
     DailySummarizer.cancelAllActiveCLIs()
     let stopMic = isCapturingMic
     let stopSys = isCapturingSystemAudio
-    guard stopMic || stopSys else {
+    let stopRef = isRunningSpeakerRefTap
+    guard stopMic || stopSys || stopRef else {
       done()
       return
     }
     isCapturingMic = false
     isCapturingSystemAudio = false
+    isRunningSpeakerRefTap = false
     isCapturing = false
     isVoiceActive = false
     micVoiceActive = false
@@ -952,6 +961,10 @@ final class DailyJournal: ObservableObject {
     if stopSys {
       group.enter()
       systemCapture.stop { group.leave() }
+    }
+    if stopRef {
+      group.enter()
+      speakerRefTap.stop { group.leave() }
     }
     group.notify(queue: .main) {
       MainActor.assumeIsolated { done() }
@@ -1024,6 +1037,27 @@ final class DailyJournal: ObservableObject {
       systemAudioState = .inactive
       if !config.captureSystemAudio { systemAudioError = nil }
     }
+
+    syncSpeakerReferenceTap()
+  }
+
+  /// Keeps a lightweight full-mix loudspeaker tap feeding `AcousticEchoCanceller` whenever live
+  /// mic recording is active and `SystemAudioCapture` is not already providing the un-excluded mix
+  /// (for example when `excludeMusicApps` filters QQ Music / Spotify out of `SystemAudioCapture`,
+  /// or when system-audio recording is off but TCC permission was already granted previously).
+  private func syncSpeakerReferenceTap() {
+    guard !preview else { return }
+    let systemAlreadyFeedsFullMix = isCapturingSystemAudio && !config.excludeMusicApps
+    let hasPermissionToTap = config.captureSystemAudio || systemAudioPermissionConfirmed
+    let shouldRunRef = isCapturingMic && !systemAlreadyFeedsFullMix && hasPermissionToTap
+
+    if shouldRunRef && !isRunningSpeakerRefTap {
+      isRunningSpeakerRefTap = true
+      speakerRefTap.start()
+    } else if !shouldRunRef && isRunningSpeakerRefTap {
+      isRunningSpeakerRefTap = false
+      speakerRefTap.stop()
+    }
   }
 
   private func startLiveCapture(attempt: Int) {
@@ -1044,6 +1078,7 @@ final class DailyJournal: ObservableObject {
     isCapturingMic = true
     lastError = nil
     updateAggregatedMeters()
+    syncSpeakerReferenceTap()
 
     capture.start(
       deviceID: deviceID,
@@ -1070,6 +1105,7 @@ final class DailyJournal: ObservableObject {
           self.micLevel = 0
           self.micVoiceActive = false
           self.updateAggregatedMeters()
+          self.syncSpeakerReferenceTap()
         }
       })
   }
@@ -1086,6 +1122,7 @@ final class DailyJournal: ObservableObject {
     systemCapture.start(
       workDirectory: stagingDir,
       excludeMusicApps: config.excludeMusicApps,
+      feedsEchoReference: !config.excludeMusicApps,
       onChunkReady: { [weak self] chunk in
         DispatchQueue.main.async { self?.handleCompletedChunk(chunk, source: .systemAudio) }
       },
@@ -1105,6 +1142,11 @@ final class DailyJournal: ObservableObject {
           guard let self, self.isCapturingSystemAudio else { return }
           self.systemAudioState = .receivingAudio
           self.systemAudioError = nil
+          if !self.systemAudioPermissionConfirmed {
+            self.systemAudioPermissionConfirmed = true
+            self.defaults?.set(true, forKey: Self.systemAudioPermissionConfirmedKey)
+            self.syncSpeakerReferenceTap()
+          }
         }
       },
       onExcludedAppsChanged: { [weak self] apps in
@@ -1123,6 +1165,7 @@ final class DailyJournal: ObservableObject {
           self.systemAudioVoiceActive = false
           self.excludedMusicApps = []
           self.updateAggregatedMeters()
+          self.syncSpeakerReferenceTap()
         }
       })
   }

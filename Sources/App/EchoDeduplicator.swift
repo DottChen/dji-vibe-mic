@@ -14,17 +14,24 @@ nonisolated final class AcousticEchoGuard: @unchecked Sendable {
   private let historyLimit = 64   // ~1.92 s rolling envelope history
 
   private var systemActive = false
+  private var activeSources: Set<String> = []
   private var sysResidual: [Float] = []
   private var micResidual: [Float] = []
   private var sysFrames: [(time: TimeInterval, rms: Float)] = []
   private var micFrames: [(time: TimeInterval, rms: Float)] = []
 
-  func setSystemCaptureActive(_ active: Bool) {
+  func setSystemCaptureActive(_ active: Bool, source: String = "default") {
     lock.lock()
-    systemActive = active
-    if !active {
-      sysResidual.removeAll(keepingCapacity: true)
-      sysFrames.removeAll(keepingCapacity: true)
+    if active {
+      activeSources.insert(source)
+      systemActive = true
+    } else {
+      activeSources.remove(source)
+      if activeSources.isEmpty {
+        systemActive = false
+        sysResidual.removeAll(keepingCapacity: true)
+        sysFrames.removeAll(keepingCapacity: true)
+      }
     }
     lock.unlock()
   }

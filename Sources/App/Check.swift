@@ -825,7 +825,97 @@ extension MenuApp {
       !NeuralFileVoiceDetector.isClipDominatedByMusicOrSinging(
         windows: mostlySpeech, speechWindowCount: 8, profile: .systemAudio))
 
-    print("PASS daily journal VAD, SoundAnalysis neural gate & singing rejection, music app exclusion, CoreML diarizer clustering/sentence alignment, two-layer echo deduplication, system audio tap PCM & dual-channel Markdown/summary, streaming gate, DJI import dedup, overlap detection, config migration, Doubao SAUC/Flash & Gemini parsers, effort resolution, API key validation")
+    // 16. Real-time PBFDAF Acoustic Echo Canceller: loudspeaker music cancellation + double-talk
+    // speech preservation + headphone uncorrelated passthrough.
+    do {
+      let aec = AcousticEchoCanceller()
+      let sr = 16_000
+      let total = sr * 8  // 8 seconds @ 16 kHz
+
+      // Deterministic broadband music-like loudspeaker reference (PRNG + harmonic bass/melody).
+      var state: UInt64 = 0x9E37_79B9_7F4A_7C15
+      func nextRand() -> Float {
+        state = state &* 6364136223846793005 &+ 1442695040888963407
+        return Float(Int32(bitPattern: UInt32(truncatingIfNeeded: state >> 32)))
+          / Float(Int32.max)
+      }
+      var ref = [Float](repeating: 0, count: total)
+      var lp: Float = 0
+      for i in 0..<total {
+        let t = Float(i) / Float(sr)
+        let n = nextRand()
+        lp = lp * 0.72 + n * 0.28
+        ref[i] = 0.26 * lp + 0.08 * sin(2 * .pi * 220 * t) + 0.05 * sin(2 * .pi * 554.37 * t)
+      }
+
+      // Simulated DJI Wireless Mic + Mac desktop speaker room impulse response (52 ms lag + 5 taps).
+      let roomTaps: [(delay: Int, gain: Float)] = [
+        (832, 0.34), (912, -0.14), (1040, 0.09), (1232, -0.05), (1472, 0.03),
+      ]
+      var echoOnly = [Float](repeating: 0, count: total)
+      for i in 0..<total {
+        var acc: Float = 0
+        for tap in roomTaps where i >= tap.delay {
+          acc += ref[i - tap.delay] * tap.gain
+        }
+        echoOnly[i] = acc
+      }
+
+      // Synthetic near-end user voice present during seconds 4.5..7.5 (double-talk over music).
+      var voice = [Float](repeating: 0, count: total)
+      for i in (sr * 9 / 2)..<(sr * 15 / 2) {
+        let t = Float(i) / Float(sr)
+        let env: Float = 0.5 + 0.5 * sin(2 * .pi * 3.5 * t)
+        voice[i] =
+          env * (0.10 * sin(2 * .pi * 175 * t) + 0.08 * sin(2 * .pi * 525 * t)
+            + 0.05 * sin(2 * .pi * 1240 * t))
+      }
+      var micMix = [Float](repeating: 0, count: total)
+      for i in 0..<total { micMix[i] = echoOnly[i] + voice[i] }
+
+      let res = aec.processOfflinePair(reference: ref, microphone: micMix)
+      precondition(res.locked, "AEC must lock onto 52 ms loudspeaker echo")
+      precondition(res.cleaned.count == total)
+
+      // Measure ERLE during pure loudspeaker music (seconds 2.0..4.2, after convergence).
+      func slicePower(_ a: [Float], _ range: Range<Int>) -> Float {
+        var s: Float = 0
+        for i in range { s += a[i] * a[i] }
+        return s / Float(range.count)
+      }
+      let pureRange = (sr * 2)..<(sr * 4)
+      let inPow = slicePower(echoOnly, pureRange)
+      let outPow = slicePower(res.cleaned, pureRange)
+      let erleDB = 10 * log10(max(inPow, 1e-12) / max(outPow, 1e-12))
+      precondition(erleDB >= 20.0, "Expected >= 20 dB loudspeaker ERLE, got \(erleDB) dB")
+
+      // Measure double-talk user voice preservation (seconds 5.0..7.2), accounting for the
+      // exact 256-sample (16 ms) Hann overlap-add post-filter latency.
+      let olaDelay = 256
+      let dtRange = (sr * 5)..<(sr * 7)
+      var dot: Float = 0
+      var vNorm: Float = 0
+      var cNorm: Float = 0
+      for i in dtRange {
+        let v = voice[i - olaDelay]
+        let c = res.cleaned[i]
+        dot += v * c
+        vNorm += v * v
+        cNorm += c * c
+      }
+      let corr = dot / max(sqrt(vNorm * cNorm), 1e-12)
+      precondition(corr >= 0.95, "Expected double-talk voice correlation >= 0.95, got \(corr)")
+
+      // Uncorrelated headphone case: ref = music, mic = independent noise -> must NOT lock and pass untouched.
+      var indepMic = [Float](repeating: 0, count: sr * 3)
+      for i in 0..<indepMic.count { indepMic[i] = 0.15 * nextRand() }
+      let hp = AcousticEchoCanceller().processOfflinePair(
+        reference: Array(ref[0..<indepMic.count]), microphone: indepMic)
+      precondition(!hp.locked, "AEC must stay bypassed on uncorrelated headphone audio")
+      precondition(hp.cleaned == indepMic, "Headphone passthrough must leave mic samples untouched")
+    }
+
+    print("PASS daily journal VAD, SoundAnalysis neural gate & singing rejection, music app exclusion, PBFDAF loudspeaker AEC & double-talk, CoreML diarizer clustering/sentence alignment, two-layer echo deduplication, system audio tap PCM & dual-channel Markdown/summary, streaming gate, DJI import dedup, overlap detection, config migration, Doubao SAUC/Flash & Gemini parsers, effort resolution, API key validation")
   }
 
   // --render also exercises the real Metal pipeline instead of accepting the fallback image.

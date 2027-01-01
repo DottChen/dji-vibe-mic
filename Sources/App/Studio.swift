@@ -829,7 +829,97 @@ private final class SidebarDotNSView: NSView {
   }
 }
 
+struct HoverBreakdownItem: Equatable {
+  let color: Color
+  let label: String
+  let value: String
+}
+
+/// Attaches a non-clipping, non-focus-stealing floating breakdown tooltip positioned cleanly above
+/// any view (such as a KPI tile) on hover.
+struct HoverBreakdownOverlay: View {
+  let items: [HoverBreakdownItem]
+  var onHoverChange: ((Bool) -> Void)? = nil
+
+  var body: some View {
+    HoverBreakdownBridge(items: items, onHoverChange: onHoverChange)
+  }
+}
+
+private struct HoverBreakdownBridge: NSViewRepresentable {
+  let items: [HoverBreakdownItem]
+  let onHoverChange: ((Bool) -> Void)?
+
+  func makeNSView(context: Context) -> HoverBreakdownNSView {
+    let view = HoverBreakdownNSView()
+    view.configure(items: items, onHoverChange: onHoverChange)
+    return view
+  }
+
+  func updateNSView(_ view: HoverBreakdownNSView, context: Context) {
+    view.configure(items: items, onHoverChange: onHoverChange)
+  }
+}
+
+private final class HoverBreakdownNSView: NSView {
+  private var items: [HoverBreakdownItem] = []
+  private var onHoverChange: ((Bool) -> Void)?
+  private var trackingArea: NSTrackingArea?
+  private var hovered = false
+
+  override var isFlipped: Bool { true }
+
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+  func configure(items: [HoverBreakdownItem], onHoverChange: ((Bool) -> Void)?) {
+    self.items = items
+    self.onHoverChange = onHoverChange
+    if hovered {
+      if items.isEmpty {
+        FloatingStatusTooltip.shared.hide(for: self)
+      } else {
+        FloatingStatusTooltip.shared.showBreakdown(anchoredTo: self, items: items, instant: true)
+      }
+    }
+  }
+
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let existing = trackingArea { removeTrackingArea(existing) }
+    let area = NSTrackingArea(
+      rect: bounds,
+      options: [.mouseEnteredAndExited, .activeInKeyWindow, .activeAlways, .inVisibleRect],
+      owner: self, userInfo: nil)
+    addTrackingArea(area)
+    trackingArea = area
+  }
+
+  override func mouseEntered(with event: NSEvent) {
+    hovered = true
+    onHoverChange?(true)
+    guard !items.isEmpty else { return }
+    FloatingStatusTooltip.shared.scheduleShowBreakdown(anchoredTo: self, items: items)
+  }
+
+  override func mouseExited(with event: NSEvent) {
+    hovered = false
+    onHoverChange?(false)
+    FloatingStatusTooltip.shared.hide(for: self)
+  }
+
+  override func viewWillMove(toWindow newWindow: NSWindow?) {
+    if newWindow == nil && hovered {
+      hovered = false
+      onHoverChange?(false)
+      FloatingStatusTooltip.shared.hide(for: self)
+    }
+    super.viewWillMove(toWindow: newWindow)
+  }
+}
+
 private final class FloatingStatusTooltip {
+  enum Placement { case trailing, above }
+
   static let shared = FloatingStatusTooltip()
   private var panel: NSPanel?
   private weak var ownerView: NSView?
@@ -855,9 +945,38 @@ private final class FloatingStatusTooltip {
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
   }
 
+  func scheduleShowBreakdown(anchoredTo view: NSView, items: [HoverBreakdownItem]) {
+    showWork?.cancel()
+    ownerView = view
+    let instant = Date().timeIntervalSince(lastHideAt) < 0.35 || (panel?.isVisible == true)
+    if instant {
+      showBreakdown(anchoredTo: view, items: items, instant: true)
+      return
+    }
+    let work = DispatchWorkItem { [weak self, weak view] in
+      MainActor.assumeIsolated {
+        guard let self, let view, self.ownerView === view else { return }
+        self.showBreakdown(anchoredTo: view, items: items, instant: false)
+      }
+    }
+    showWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: work)
+  }
+
   func show(anchoredTo view: NSView, toneColor: Color, title: String, detail: String?, instant: Bool) {
+    present(
+      content: AnyView(TooltipBubbleView(toneColor: toneColor, title: title, detail: detail)),
+      anchoredTo: view, placement: .trailing, instant: instant)
+  }
+
+  func showBreakdown(anchoredTo view: NSView, items: [HoverBreakdownItem], instant: Bool) {
+    present(
+      content: AnyView(BreakdownTooltipBubbleView(items: items)),
+      anchoredTo: view, placement: .above, instant: instant)
+  }
+
+  private func present(content: AnyView, anchoredTo view: NSView, placement: Placement, instant: Bool) {
     guard let parentWindow = view.window else { return }
-    let content = TooltipBubbleView(toneColor: toneColor, title: title, detail: detail)
     let hosting = NSHostingView(rootView: content)
     hosting.layoutSubtreeIfNeeded()
     let size = hosting.fittingSize
@@ -889,9 +1008,20 @@ private final class FloatingStatusTooltip {
     p.contentView = hosting
     let rectInWindow = view.convert(view.bounds, to: nil)
     let screenRect = parentWindow.convertToScreen(rectInWindow)
-    let origin = NSPoint(
-      x: round(screenRect.maxX + 8),
-      y: round(screenRect.midY - size.height / 2))
+    var origin: NSPoint
+    switch placement {
+    case .trailing:
+      origin = NSPoint(
+        x: round(screenRect.maxX + 8),
+        y: round(screenRect.midY - size.height / 2))
+    case .above:
+      origin = NSPoint(
+        x: round(screenRect.midX - size.width / 2),
+        y: round(screenRect.maxY + 6))
+      if let visible = parentWindow.screen?.visibleFrame {
+        origin.x = min(max(origin.x, visible.minX + 8), visible.maxX - size.width - 8)
+      }
+    }
     p.setFrame(NSRect(origin: origin, size: size), display: true)
 
     if !p.isVisible {
@@ -916,6 +1046,42 @@ private final class FloatingStatusTooltip {
     ownerView = nil
     lastHideAt = Date()
     panel?.orderOut(nil)
+  }
+}
+
+private struct BreakdownTooltipBubbleView: View {
+  let items: [HoverBreakdownItem]
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 5) {
+      ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+        HStack(spacing: 7) {
+          Circle()
+            .fill(item.color)
+            .frame(width: 6, height: 6)
+          Text(item.label)
+            .font(.system(size: 11.5))
+            .foregroundStyle(Studio.secondary)
+            .lineLimit(1)
+          Spacer(minLength: 14)
+          Text(item.value)
+            .font(.system(size: 11.5, weight: .semibold))
+            .monospacedDigit()
+            .foregroundStyle(Studio.white)
+            .lineLimit(1)
+        }
+      }
+    }
+    .fixedSize(horizontal: true, vertical: true)
+    .padding(.horizontal, 11)
+    .padding(.vertical, 8)
+    .background(
+      Color(red: 0.145, green: 0.149, blue: 0.176),
+      in: RoundedRectangle(cornerRadius: Studio.Radius.tile, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: Studio.Radius.tile, style: .continuous)
+        .strokeBorder(Color(red: 0.255, green: 0.267, blue: 0.310), lineWidth: 1))
+    .padding(2)
   }
 }
 

@@ -107,8 +107,9 @@ nonisolated final class LiveMicCapture: @unchecked Sendable {
       let mono = VoiceActivityDetector.smartMonoSamples(from: buffer)
       let rate = buffer.format.sampleRate
       let capturedAt = Date()
+      let capturedUptime = ProcessInfo.processInfo.systemUptime
       self.queue.async {
-        self.processSamplesLocked(mono, sampleRate: rate, at: capturedAt)
+        self.processSamplesLocked(mono, sampleRate: rate, at: capturedAt, uptime: capturedUptime)
       }
     }
 
@@ -126,7 +127,9 @@ nonisolated final class LiveMicCapture: @unchecked Sendable {
     }
   }
 
-  private func processSamplesLocked(_ mono: [Float], sampleRate: Double, at now: Date) {
+  private func processSamplesLocked(
+    _ mono: [Float], sampleRate: Double, at now: Date, uptime: Double
+  ) {
     guard running, !mono.isEmpty else { return }
     let samples16k: [Float]
     if let converter {
@@ -142,18 +145,26 @@ nonisolated final class LiveMicCapture: @unchecked Sendable {
       lastRawMark = now
     }
 
-    // Feed Apple SoundAnalysis neural speech classifier alongside energy metering.
-    neuralTracker?.analyze(samples16k)
+    // Real-time PBFDAF Acoustic Echo Cancellation: subtracts loudspeaker playback (including
+    // QQ Music / Spotify / Apple Music) from the lapel mic while preserving close-talk user voice.
+    let aec = AcousticEchoCanceller.shared.processMicSamples(samples16k, endUptime: uptime)
+    let cleanSamples = aec.cleanedSamples
+    guard !cleanSamples.isEmpty else { return }
+
+    // Feed Apple SoundAnalysis neural speech classifier with the echo-cancelled audio.
+    neuralTracker?.analyze(cleanSamples)
     var neuralSnapshot = neuralTracker?.current
 
-    // Layer 1 loudspeaker echo guard: when computer playback is active and mic audio is quiet
-    // bleed closely tracking the playback syllable envelope, suppress speech onset while idle.
-    let echoSuppressed = AcousticEchoGuard.shared.shouldSuppressMicAsEcho(samples16k, at: now)
+    // Suppress pure residual loudspeaker bleed while idle so songs never open a recording chunk.
+    let echoSuppressed =
+      aec.suppressedAsPureEcho
+      || AcousticEchoGuard.shared.shouldSuppressMicAsEcho(cleanSamples, at: now)
     if echoSuppressed && !gate.isVoiceActive {
-      neuralSnapshot = NeuralAudioSnapshot(speechConfidence: 0, musicConfidence: 0, observed: true)
+      neuralSnapshot = NeuralAudioSnapshot(
+        speechConfidence: 0, musicConfidence: 0, singingConfidence: 0, observed: true)
     }
 
-    let events = gate.feed(samples16k, now: now, neural: neuralSnapshot)
+    let events = gate.feed(cleanSamples, now: now, neural: neuralSnapshot, profile: .liveMic)
     for event in events { handleGateEventLocked(event) }
 
     if now.timeIntervalSince(lastMeterUpdate) >= 0.12 {
@@ -255,6 +266,7 @@ nonisolated final class LiveMicCapture: @unchecked Sendable {
     neuralTracker?.stop()
     neuralTracker = nil
     AcousticEchoGuard.shared.resetMic()
+    AcousticEchoCanceller.shared.resetMic()
     flushGateLocked(at: now)
     onMeter?(0, false)
   }

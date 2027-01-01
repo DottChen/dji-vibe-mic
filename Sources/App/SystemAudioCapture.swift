@@ -173,6 +173,7 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
   private var idleTimer: DispatchSourceTimer?
 
   private var excludeMusicApps = true
+  private var feedsEchoReference = false
   private var activeExcludedProcessIDs: Set<AudioObjectID> = []
   private var lastReportedMusicApps: [MusicAppExclusion.Rule] = []
 
@@ -206,6 +207,7 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
   func start(
     workDirectory: URL,
     excludeMusicApps: Bool = true,
+    feedsEchoReference: Bool = false,
     onChunkReady: @escaping @Sendable (CompletedLiveChunk) -> Void,
     onMeter: @escaping @Sendable (Float, Bool) -> Void,
     onRawElapsed: @escaping @Sendable (Double, Date) -> Void,
@@ -217,6 +219,7 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
       stopLocked()
       self.workDir = workDirectory
       self.excludeMusicApps = excludeMusicApps
+      self.feedsEchoReference = feedsEchoReference
       self.onChunkReady = onChunkReady
       self.onMeter = onMeter
       self.onRawElapsed = onRawElapsed
@@ -238,7 +241,10 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
           at: workDirectory, withIntermediateDirectories: true)
         try startTapLocked()
         running = true
-        AcousticEchoGuard.shared.setSystemCaptureActive(true)
+        if feedsEchoReference {
+          AcousticEchoGuard.shared.setSystemCaptureActive(true, source: "systemCapture")
+          AcousticEchoCanceller.shared.setReferenceActive(true, source: "systemCapture")
+        }
         installDeviceListenersLocked()
         startIdleWatchdogLocked()
       } catch {
@@ -249,11 +255,21 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
     }
   }
 
-  func setExcludeMusicApps(_ enabled: Bool) {
+  func setExcludeMusicApps(_ enabled: Bool, feedsEchoReference: Bool) {
     queue.async { [self] in
-      guard self.excludeMusicApps != enabled else { return }
+      let changed = self.excludeMusicApps != enabled || self.feedsEchoReference != feedsEchoReference
+      guard changed else { return }
+      let prevFeed = self.feedsEchoReference
       self.excludeMusicApps = enabled
+      self.feedsEchoReference = feedsEchoReference
       guard self.running else { return }
+      if feedsEchoReference && !prevFeed {
+        AcousticEchoGuard.shared.setSystemCaptureActive(true, source: "systemCapture")
+        AcousticEchoCanceller.shared.setReferenceActive(true, source: "systemCapture")
+      } else if !feedsEchoReference && prevFeed {
+        AcousticEchoGuard.shared.setSystemCaptureActive(false, source: "systemCapture")
+        AcousticEchoCanceller.shared.setReferenceActive(false, source: "systemCapture")
+      }
       self.scheduleRebuildLocked(delay: 0.25)
     }
   }
@@ -345,9 +361,10 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
       let mono = Self.extractMonoSamples(from: inInputData, format: capturedFormat)
       guard !mono.isEmpty else { return }
       let now = Date()
+      let uptime = ProcessInfo.processInfo.systemUptime
       let rate = capturedFormat.mSampleRate
       self.queue.async {
-        self.processSamplesLocked(mono, sampleRate: rate, at: now)
+        self.processSamplesLocked(mono, sampleRate: rate, at: now, uptime: uptime)
       }
     }
     guard ioStatus == noErr, let procID else {
@@ -549,7 +566,9 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
 
   // MARK: - Audio Processing & Neural Speech Gate
 
-  private func processSamplesLocked(_ mono: [Float], sampleRate: Double, at now: Date) {
+  private func processSamplesLocked(
+    _ mono: [Float], sampleRate: Double, at now: Date, uptime: Double
+  ) {
     guard running, !mono.isEmpty else { return }
     lastCallbackAt = now
 
@@ -578,7 +597,10 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
     }
     guard !samples16k.isEmpty else { return }
 
-    AcousticEchoGuard.shared.pushSystemSamples(samples16k, at: now)
+    if feedsEchoReference {
+      AcousticEchoGuard.shared.pushSystemSamples(samples16k, at: now)
+      AcousticEchoCanceller.shared.pushReferenceSamples(samples16k, endUptime: uptime)
+    }
     neuralTracker?.analyze(samples16k)
     let neuralSnapshot = neuralTracker?.current
 
@@ -677,7 +699,10 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
       flushAccumulatedRawLocked()
     }
     running = false
-    AcousticEchoGuard.shared.setSystemCaptureActive(false)
+    if feedsEchoReference {
+      AcousticEchoGuard.shared.setSystemCaptureActive(false, source: "systemCapture")
+      AcousticEchoCanceller.shared.setReferenceActive(false, source: "systemCapture")
+    }
     activeExcludedProcessIDs = []
     if !lastReportedMusicApps.isEmpty {
       lastReportedMusicApps = []
@@ -896,7 +921,7 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
     return value?.takeRetainedValue() as String?
   }
 
-  private static func selfAudioProcessObjectID() -> AudioObjectID? {
+  fileprivate static func selfAudioProcessObjectID() -> AudioObjectID? {
     var pid = ProcessInfo.processInfo.processIdentifier
     var address = AudioObjectPropertyAddress(
       mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
@@ -911,7 +936,7 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
     return processObject
   }
 
-  private static func tapUID(for tapID: AudioObjectID) -> String? {
+  fileprivate static func tapUID(for tapID: AudioObjectID) -> String? {
     var address = AudioObjectPropertyAddress(
       mSelector: kAudioTapPropertyUID,
       mScope: kAudioObjectPropertyScopeGlobal,
@@ -924,7 +949,7 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
     return value?.takeRetainedValue() as String?
   }
 
-  private static func tapStreamFormat(for tapID: AudioObjectID) -> AudioStreamBasicDescription? {
+  fileprivate static func tapStreamFormat(for tapID: AudioObjectID) -> AudioStreamBasicDescription? {
     var address = AudioObjectPropertyAddress(
       mSelector: kAudioTapPropertyFormat,
       mScope: kAudioObjectPropertyScopeGlobal,
@@ -937,7 +962,7 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
     return asbd
   }
 
-  private static func streamFormat(
+  fileprivate static func streamFormat(
     for deviceID: AudioObjectID, scope: AudioObjectPropertyScope
   ) -> AudioStreamBasicDescription? {
     var address = AudioObjectPropertyAddress(
@@ -952,7 +977,7 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
     return asbd
   }
 
-  private static func defaultOutputDeviceID() -> AudioObjectID? {
+  fileprivate static func defaultOutputDeviceID() -> AudioObjectID? {
     var address = AudioObjectPropertyAddress(
       mSelector: kAudioHardwarePropertyDefaultOutputDevice,
       mScope: kAudioObjectPropertyScopeGlobal,
@@ -965,7 +990,7 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
     return device
   }
 
-  private static func defaultOutputDeviceUID() -> String? {
+  fileprivate static func defaultOutputDeviceUID() -> String? {
     guard let dev = defaultOutputDeviceID() else { return nil }
     var address = AudioObjectPropertyAddress(
       mSelector: kAudioDevicePropertyDeviceUID,
@@ -986,5 +1011,257 @@ nonisolated final class SystemAudioCapture: @unchecked Sendable {
       return "无法启动系统音频采集（请在系统设置 → 隐私与安全性 → 录屏与系统录音 → 仅限系统音频录制中允许 VibeMic，错误 \(status)）"
     }
     return "系统音频采集失败（\(step): \(status)）"
+  }
+}
+
+/// Lightweight full-mix CoreAudio playback tap (excluding only VibeMic itself) that feeds the exact
+/// loudspeaker waveform—including QQ Music, Spotify, and Apple Music—into `AcousticEchoCanceller`
+/// so loudspeaker music bleeding into the DJI Mic can be subtracted in real time without ever being
+/// recorded or transcribed as system audio.
+nonisolated final class SpeakerReferenceTap: @unchecked Sendable {
+  private let queue = DispatchQueue(label: "mic3.daily.speakerRef", qos: .utility)
+
+  private var tapID: AudioObjectID = AudioObjectID(kAudioObjectUnknown)
+  private var aggregateID: AudioObjectID = AudioObjectID(kAudioObjectUnknown)
+  private var ioProcID: AudioDeviceIOProcID?
+  private var converter: AVAudioConverter?
+  private var running = false
+
+  private var defaultOutputListener: AudioObjectPropertyListenerBlock?
+  private var watchedOutputDeviceID: AudioObjectID = AudioObjectID(kAudioObjectUnknown)
+  private var sampleRateListener: AudioObjectPropertyListenerBlock?
+  private var rebuildWork: DispatchWorkItem?
+
+  private static let systemObject = AudioObjectID(kAudioObjectSystemObject)
+  private static let format16k = AVAudioFormat(
+    commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false)!
+
+  func start() {
+    queue.async { [self] in
+      guard !running else { return }
+      do {
+        try startTapLocked()
+        running = true
+        AcousticEchoGuard.shared.setSystemCaptureActive(true, source: "speakerRef")
+        AcousticEchoCanceller.shared.setReferenceActive(true, source: "speakerRef")
+        installListenersLocked()
+      } catch {
+        stopLocked()
+      }
+    }
+  }
+
+  func stop(completion: (@Sendable () -> Void)? = nil) {
+    queue.async { [self] in
+      stopLocked()
+      completion?()
+    }
+  }
+
+  private func startTapLocked() throws {
+    tearDownLocked()
+
+    let excluded: [AudioObjectID] = SystemAudioCapture.selfAudioProcessObjectID().map { [$0] } ?? []
+    let tapDesc = CATapDescription(stereoGlobalTapButExcludeProcesses: excluded)
+    tapDesc.name = "VibeMic Speaker AEC Reference"
+    tapDesc.isPrivate = true
+    tapDesc.muteBehavior = .unmuted
+
+    var newTapID = AudioObjectID(kAudioObjectUnknown)
+    guard AudioHardwareCreateProcessTap(tapDesc, &newTapID) == noErr,
+      newTapID != AudioObjectID(kAudioObjectUnknown)
+    else {
+      throw NSError(domain: "VibeMic.SpeakerRef", code: 1)
+    }
+    tapID = newTapID
+
+    let tapUID = SystemAudioCapture.tapUID(for: newTapID) ?? tapDesc.uuid.uuidString
+    let aggUID = "io.github.dji-vibe-mic.speaker-ref.\(UUID().uuidString)"
+    var newAggID = AudioObjectID(kAudioObjectUnknown)
+    var status = createAggregateDevice(uid: aggUID, tapUID: tapUID, clockUID: nil, outID: &newAggID)
+    if status != noErr || newAggID == AudioObjectID(kAudioObjectUnknown),
+      let outUID = SystemAudioCapture.defaultOutputDeviceUID()
+    {
+      status = createAggregateDevice(uid: aggUID, tapUID: tapUID, clockUID: outUID, outID: &newAggID)
+    }
+    guard status == noErr, newAggID != AudioObjectID(kAudioObjectUnknown) else {
+      tearDownLocked()
+      throw NSError(domain: "VibeMic.SpeakerRef", code: Int(status))
+    }
+    aggregateID = newAggID
+
+    let resolved =
+      SystemAudioCapture.streamFormat(for: newAggID, scope: kAudioDevicePropertyScopeInput)
+      ?? SystemAudioCapture.tapStreamFormat(for: newTapID)
+    guard let asbd = resolved, asbd.mSampleRate > 0, asbd.mChannelsPerFrame > 0 else {
+      tearDownLocked()
+      throw NSError(domain: "VibeMic.SpeakerRef", code: 2)
+    }
+
+    let monoHw = AVAudioFormat(
+      commonFormat: .pcmFormatFloat32, sampleRate: asbd.mSampleRate, channels: 1,
+      interleaved: false)!
+    converter = asbd.mSampleRate == 16_000 ? nil : AVAudioConverter(from: monoHw, to: Self.format16k)
+
+    var procID: AudioDeviceIOProcID?
+    let capturedFormat = asbd
+    let ioStatus = AudioDeviceCreateIOProcIDWithBlock(&procID, newAggID, nil) {
+      [weak self] _, inInputData, _, _, _ in
+      guard let self else { return }
+      let mono = SystemAudioCapture.extractMonoSamples(from: inInputData, format: capturedFormat)
+      guard !mono.isEmpty else { return }
+      let now = Date()
+      let uptime = ProcessInfo.processInfo.systemUptime
+      let rate = capturedFormat.mSampleRate
+      self.queue.async {
+        self.pushSamplesLocked(mono, sampleRate: rate, at: now, uptime: uptime)
+      }
+    }
+    guard ioStatus == noErr, let procID else {
+      tearDownLocked()
+      throw NSError(domain: "VibeMic.SpeakerRef", code: Int(ioStatus))
+    }
+    ioProcID = procID
+
+    let startStatus = AudioDeviceStart(newAggID, procID)
+    guard startStatus == noErr else {
+      tearDownLocked()
+      throw NSError(domain: "VibeMic.SpeakerRef", code: Int(startStatus))
+    }
+  }
+
+  private func pushSamplesLocked(
+    _ mono: [Float], sampleRate: Double, at now: Date, uptime: Double
+  ) {
+    guard running, !mono.isEmpty else { return }
+    let samples16k: [Float]
+    if let converter {
+      samples16k = VoiceActivityDetector.resampleTo16k(
+        mono, fromRate: sampleRate, converter: converter, targetFormat: Self.format16k)
+    } else {
+      samples16k = mono
+    }
+    guard !samples16k.isEmpty else { return }
+    AcousticEchoCanceller.shared.pushReferenceSamples(samples16k, endUptime: uptime)
+    AcousticEchoGuard.shared.pushSystemSamples(samples16k, at: now)
+  }
+
+  private func createAggregateDevice(
+    uid: String, tapUID: String, clockUID: String?, outID: inout AudioObjectID
+  ) -> OSStatus {
+    var desc: [String: Any] = [
+      kAudioAggregateDeviceNameKey: "VibeMic Speaker AEC Reference",
+      kAudioAggregateDeviceUIDKey: uid,
+      kAudioAggregateDeviceIsPrivateKey: true,
+      kAudioAggregateDeviceIsStackedKey: false,
+      kAudioAggregateDeviceTapAutoStartKey: true,
+      kAudioAggregateDeviceTapListKey: [
+        [
+          kAudioSubTapUIDKey: tapUID,
+          kAudioSubTapDriftCompensationKey: true,
+        ]
+      ],
+    ]
+    if let clockUID { desc[kAudioAggregateDeviceClockDeviceKey] = clockUID }
+    return AudioHardwareCreateAggregateDevice(desc as CFDictionary, &outID)
+  }
+
+  private func installListenersLocked() {
+    removeListenersLocked()
+    let outBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+      self?.queue.async { [weak self] in self?.scheduleRebuildLocked() }
+    }
+    defaultOutputListener = outBlock
+    var outAddr = AudioObjectPropertyAddress(
+      mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+      mScope: kAudioObjectPropertyScopeGlobal,
+      mElement: kAudioObjectPropertyElementMain)
+    AudioObjectAddPropertyListenerBlock(Self.systemObject, &outAddr, queue, outBlock)
+    attachSampleRateListenerLocked()
+  }
+
+  private func attachSampleRateListenerLocked() {
+    detachSampleRateListenerLocked()
+    guard let outDev = SystemAudioCapture.defaultOutputDeviceID() else { return }
+    watchedOutputDeviceID = outDev
+    let srBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+      self?.queue.async { [weak self] in self?.scheduleRebuildLocked() }
+    }
+    sampleRateListener = srBlock
+    var srAddr = AudioObjectPropertyAddress(
+      mSelector: kAudioDevicePropertyNominalSampleRate,
+      mScope: kAudioObjectPropertyScopeGlobal,
+      mElement: kAudioObjectPropertyElementMain)
+    AudioObjectAddPropertyListenerBlock(outDev, &srAddr, queue, srBlock)
+  }
+
+  private func detachSampleRateListenerLocked() {
+    if watchedOutputDeviceID != AudioObjectID(kAudioObjectUnknown), let block = sampleRateListener {
+      var srAddr = AudioObjectPropertyAddress(
+        mSelector: kAudioDevicePropertyNominalSampleRate,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+      AudioObjectRemovePropertyListenerBlock(watchedOutputDeviceID, &srAddr, queue, block)
+    }
+    watchedOutputDeviceID = AudioObjectID(kAudioObjectUnknown)
+    sampleRateListener = nil
+  }
+
+  private func removeListenersLocked() {
+    rebuildWork?.cancel()
+    rebuildWork = nil
+    if let block = defaultOutputListener {
+      var outAddr = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+      AudioObjectRemovePropertyListenerBlock(Self.systemObject, &outAddr, queue, block)
+      defaultOutputListener = nil
+    }
+    detachSampleRateListenerLocked()
+  }
+
+  private func scheduleRebuildLocked() {
+    guard running else { return }
+    rebuildWork?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      guard let self, self.running else { return }
+      do {
+        try self.startTapLocked()
+        self.attachSampleRateListenerLocked()
+      } catch {
+        self.stopLocked()
+      }
+    }
+    rebuildWork = work
+    queue.asyncAfter(deadline: .now() + 0.65, execute: work)
+  }
+
+  private func tearDownLocked() {
+    if aggregateID != AudioObjectID(kAudioObjectUnknown), let proc = ioProcID {
+      _ = AudioDeviceStop(aggregateID, proc)
+      _ = AudioDeviceDestroyIOProcID(aggregateID, proc)
+      ioProcID = nil
+    }
+    if aggregateID != AudioObjectID(kAudioObjectUnknown) {
+      _ = AudioHardwareDestroyAggregateDevice(aggregateID)
+      aggregateID = AudioObjectID(kAudioObjectUnknown)
+    }
+    if tapID != AudioObjectID(kAudioObjectUnknown) {
+      _ = AudioHardwareDestroyProcessTap(tapID)
+      tapID = AudioObjectID(kAudioObjectUnknown)
+    }
+    converter = nil
+  }
+
+  private func stopLocked() {
+    let wasRunning = running
+    running = false
+    removeListenersLocked()
+    tearDownLocked()
+    if wasRunning {
+      AcousticEchoGuard.shared.setSystemCaptureActive(false, source: "speakerRef")
+      AcousticEchoCanceller.shared.setReferenceActive(false, source: "speakerRef")
+    }
   }
 }

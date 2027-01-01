@@ -9,6 +9,7 @@ struct DailyJournalPane: View {
   @State private var hoveredSegmentID: String?
   @State private var expandedSegmentID: String?
   @State private var copiedSegmentID: String?
+  @State private var hoveringLiveTile = false
 
   init(model: AppModel, journal: DailyJournal, initialExpandedID: String? = nil) {
     self.model = model
@@ -144,11 +145,25 @@ struct DailyJournalPane: View {
               value: lang.text(
                 "\(manifest.liveCount + manifest.systemAudioCount) 段",
                 "\(manifest.liveCount + manifest.systemAudioCount)"),
-              trailingNote: lang.text(
-                "麦 \(manifest.liveCount) · 电脑 \(manifest.systemAudioCount)",
-                "Mic \(manifest.liveCount) · Sys \(manifest.systemAudioCount)"),
-              accent: false
+              accent: false,
+              highlighted: hoveringLiveTile
             ) { EmptyView() }
+            .background(
+              HoverBreakdownOverlay(
+                items: [
+                  HoverBreakdownItem(
+                    color: Studio.blue,
+                    label: lang.text("麦克风", "Microphone"),
+                    value: lang.text("\(manifest.liveCount) 段", "\(manifest.liveCount)")),
+                  HoverBreakdownItem(
+                    color: Studio.violet,
+                    label: lang.text("电脑音频", "System Audio"),
+                    value: lang.text(
+                      "\(manifest.systemAudioCount) 段", "\(manifest.systemAudioCount)")),
+                ],
+                onHoverChange: { hovering in
+                  hoveringLiveTile = hovering
+                }))
           } else {
             kpiTile(
               title: lang.text("实时麦克风", "Live Mic"),
@@ -366,8 +381,8 @@ struct DailyJournalPane: View {
       return lang.text("已自动屏蔽：\(names)", "Actively muted: \(names)")
     }
     return lang.text(
-      "QQ 音乐、Spotify、Apple Music、网易云等（同时过滤歌曲演唱人声）",
-      "QQ Music, Spotify, Apple Music, NetEase, etc. (+ singing vocal filter)")
+      "QQ 音乐、Spotify、Apple Music、网易云等 · 外放时自动抵消回声",
+      "QQ Music, Spotify, Apple Music, NetEase, etc. · loudspeaker echo cancelled")
   }
 
   private var steadyStatusStrip: some View {
@@ -493,6 +508,7 @@ struct DailyJournalPane: View {
     trailingNote: String? = nil,
     leadingCheck: Bool = false,
     accent: Bool,
+    highlighted: Bool = false,
     @ViewBuilder footer: () -> Footer
   ) -> some View {
     VStack(alignment: .leading, spacing: 4) {
@@ -529,7 +545,10 @@ struct DailyJournalPane: View {
       in: RoundedRectangle(cornerRadius: Studio.Radius.tile, style: .continuous))
     .overlay(
       RoundedRectangle(cornerRadius: Studio.Radius.tile, style: .continuous)
-        .strokeBorder(Studio.insetBorder, lineWidth: 1))
+        .strokeBorder(
+          highlighted ? Color(red: 0.255, green: 0.267, blue: 0.310) : Studio.insetBorder,
+          lineWidth: 1))
+    .animation(reduced ? nil : .easeOut(duration: 0.12), value: highlighted)
   }
 
   // MARK: - Card 2: Today Timeline (Scrollable Container + Hover Full Text + Click Expand)
