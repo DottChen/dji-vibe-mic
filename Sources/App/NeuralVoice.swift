@@ -34,8 +34,8 @@ nonisolated struct NeuralAudioSnapshot: Equatable, Sendable {
   static let unobserved = NeuralAudioSnapshot(
     speechConfidence: 0, musicConfidence: 0, singingConfidence: 0, observed: false)
 
-  /// Hysteretic speech decision that rejects background music, singing, rap lyrics, keyboard typing,
-  /// and fans, while preserving normal talking (including close-talk speech over light BGM).
+  /// Hysteretic speech decision that rejects pure background music and singing-dominated vocals,
+  /// while reliably capturing real human speech (including tonal Chinese speech over loud speakers).
   func isHumanSpeech(
     energyDB: Float,
     currentlyActive: Bool,
@@ -45,35 +45,30 @@ nonisolated struct NeuralAudioSnapshot: Equatable, Sendable {
 
     switch profile {
     case .liveMic:
-      // Reject clear singing / rapping / choir vocals bleeding from external speakers.
-      if singingConfidence >= 0.45 && speechConfidence <= singingConfidence * 1.15 {
+      // On a close-talk mic, real speech over speaker music can simultaneously trigger moderate
+      // `music` (~0.75-0.88) and mild `singing` (~0.25-0.42). Only veto when pure singing
+      // clearly dominates over speech.
+      if singingConfidence >= 0.55 && singingConfidence > speechConfidence {
         return false
       }
-      if singingConfidence >= 0.22 && speechConfidence < 0.72 {
-        return false
+      let strongMusic = musicConfidence >= 0.50
+      if currentlyActive {
+        return speechConfidence >= (strongMusic ? 0.24 : 0.15)
+      } else {
+        return speechConfidence >= (strongMusic ? 0.34 : 0.22)
       }
-      if musicConfidence >= 0.45 {
-        if currentlyActive {
-          return speechConfidence >= 0.36 && speechConfidence >= musicConfidence * 0.55
-        } else {
-          return speechConfidence >= 0.50 && speechConfidence >= musicConfidence * 0.75
-        }
-      }
-      return speechConfidence >= (currentlyActive ? 0.15 : 0.22)
 
     case .systemAudio:
-      // System playback mixes vocals & instruments at equal gain; reject singing/rap decisively.
-      if singingConfidence >= 0.32 {
+      // System playback mixes song vocals & instruments at equal gain (music apps like QQ Music,
+      // Spotify, Apple Music are already excluded at CoreAudio level; this guards browser songs/MVs).
+      if singingConfidence >= 0.50 && singingConfidence >= speechConfidence * 0.90 {
         return false
       }
-      if singingConfidence >= 0.16 && speechConfidence < 0.78 {
-        return false
-      }
-      if musicConfidence >= 0.38 {
+      if musicConfidence >= 0.55 {
         if currentlyActive {
-          return speechConfidence >= 0.42 && speechConfidence >= musicConfidence * 0.75
+          return speechConfidence >= 0.30 && speechConfidence >= musicConfidence * 0.38
         } else {
-          return speechConfidence >= 0.58 && speechConfidence > musicConfidence
+          return speechConfidence >= 0.46 && speechConfidence >= musicConfidence * 0.52
         }
       }
       return speechConfidence >= (currentlyActive ? 0.16 : 0.24)
@@ -86,11 +81,13 @@ nonisolated enum NeuralSpeechTaxonomy {
   static let speechIdentifiers: [String] = [
     "speech", "whispering",
   ]
+  // Note: exclude "humming" (triggers ~0.34 on clean tonal Mandarin speech) and "rapping"
+  // (triggers ~0.42 when a human speaks normally over rhythmic speaker music).
   static let singingIdentifiers: [String] = [
-    "singing", "choir_singing", "rapping", "humming",
+    "singing", "choir_singing",
   ]
   static let musicIdentifiers: [String] = [
-    "music", "singing", "choir_singing", "rapping",
+    "music", "singing", "choir_singing",
   ]
 
   static func extract(from result: SNClassificationResult) -> NeuralAudioSnapshot {
@@ -204,8 +201,10 @@ nonisolated enum NeuralFileVoiceDetector {
     }
   }
 
-  /// Clip-level safety net: returns `true` when the majority of a short/medium clip is music or singing
-  /// and only brief vocal flickers passed as speech (e.g., pop/rap song verses on YouTube or speakers).
+  /// Clip-level safety net for system audio: vetoes browser songs/MVs where singing dominates
+  /// and only 1-2 brief windows flickered as speech. Never vetoes `.liveMic` clips because a short
+  /// spoken sentence surrounded by 2.4s pre-roll + 2.5s hangover of speaker music legitimately has
+  /// >60% music frames around real human speech.
   static func isClipDominatedByMusicOrSinging(
     windows: [NeuralAudioSnapshot],
     speechWindowCount: Int,
@@ -213,34 +212,27 @@ nonisolated enum NeuralFileVoiceDetector {
   ) -> Bool {
     guard !windows.isEmpty else { return false }
     guard speechWindowCount > 0 else { return true }
+    guard profile == .systemAudio else { return false }
 
     let total = Double(windows.count)
-    let musicOrSingingCount = windows.filter {
-      $0.musicConfidence >= 0.55 || $0.singingConfidence >= 0.22
+    let strongSingingCount = windows.filter {
+      $0.singingConfidence >= 0.45 && $0.singingConfidence >= $0.speechConfidence * 0.85
     }.count
-    let singingCount = windows.filter { $0.singingConfidence >= 0.22 }.count
+    let musicCount = windows.filter { $0.musicConfidence >= 0.65 }.count
+    let peakSpeech = windows.map(\.speechConfidence).max() ?? 0
     let meanSpeech = windows.map(\.speechConfidence).reduce(0, +) / total
     let meanMusic = windows.map(\.musicConfidence).reduce(0, +) / total
-    let musicRatio = Double(musicOrSingingCount) / total
 
-    switch profile {
-    case .systemAudio:
-      if musicRatio >= 0.55 && (meanMusic >= meanSpeech || singingCount >= speechWindowCount) {
-        return true
-      }
-      if Double(singingCount) / total >= 0.35 && meanSpeech < 0.68 {
-        return true
-      }
-      return false
-    case .liveMic:
-      if musicRatio >= 0.65 && meanMusic > meanSpeech * 1.1 && meanSpeech < 0.55 {
-        return true
-      }
-      if Double(singingCount) / total >= 0.45 && singingCount >= speechWindowCount && meanSpeech < 0.58 {
-        return true
-      }
-      return false
+    // Veto only when singing clearly dominates and there is no sustained clean speech.
+    if strongSingingCount >= max(2, speechWindowCount) && peakSpeech < 0.78 {
+      return true
     }
+    if Double(musicCount) / total >= 0.75 && Double(strongSingingCount) / total >= 0.30
+      && meanMusic > meanSpeech * 1.4
+    {
+      return true
+    }
+    return false
   }
 
   /// Detects human-speech spans in an audio file using Apple SoundAnalysis, rejecting pure music,

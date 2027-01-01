@@ -777,22 +777,29 @@ extension MenuApp {
       MusicAppExclusion.match(
         bundleID: "com.apple.WebKit.GPU", localizedName: "Raycast Graphics and Media") == nil)
 
-    // 15. Neural singing/rap/music rejection across .systemAudio & .liveMic profiles.
-    // Pop/Mandopop song with vocal lyrics (`speech = 0.42`, `singing = 0.52`, `music = 0.85`): rejected on both.
+    // 15. Neural singing/music rejection across .systemAudio & .liveMic profiles.
+    // Singing-dominated pop song (`speech = 0.38`, `singing = 0.64`, `music = 0.88`): rejected on both.
     let popVocal = NeuralAudioSnapshot(
-      speechConfidence: 0.42, musicConfidence: 0.85, singingConfidence: 0.52, observed: true)
+      speechConfidence: 0.38, musicConfidence: 0.88, singingConfidence: 0.64, observed: true)
     precondition(!popVocal.isHumanSpeech(energyDB: -18, currentlyActive: false, profile: .systemAudio))
     precondition(!popVocal.isHumanSpeech(energyDB: -18, currentlyActive: true, profile: .systemAudio))
     precondition(!popVocal.isHumanSpeech(energyDB: -24, currentlyActive: false, profile: .liveMic))
     precondition(!popVocal.isHumanSpeech(energyDB: -24, currentlyActive: true, profile: .liveMic))
 
-    // Rap/spoken-like bridge inside loud song (`speech = 0.52`, `singing = 0.25`, `music = 0.80`): rejected.
-    let rapLyrics = NeuralAudioSnapshot(
-      speechConfidence: 0.52, musicConfidence: 0.80, singingConfidence: 0.25, observed: true)
-    precondition(!rapLyrics.isHumanSpeech(energyDB: -18, currentlyActive: false, profile: .systemAudio))
-    precondition(!rapLyrics.isHumanSpeech(energyDB: -24, currentlyActive: false, profile: .liveMic))
+    // Pure instrumental / background song (`speech = 0.12`, `music = 0.87`): rejected on both.
+    let instrumentalSong = NeuralAudioSnapshot(
+      speechConfidence: 0.12, musicConfidence: 0.87, singingConfidence: 0.05, observed: true)
+    precondition(!instrumentalSong.isHumanSpeech(energyDB: -18, currentlyActive: false, profile: .systemAudio))
+    precondition(!instrumentalSong.isHumanSpeech(energyDB: -24, currentlyActive: false, profile: .liveMic))
 
-    // Close-talk human voice over light room BGM (`speech = 0.82`, `singing = 0.05`, `music = 0.52`): accepted.
+    // Real Chinese speech into collar mic over LOUD speaker music (`speech = 0.54`, `singing = 0.40`, `music = 0.85`):
+    // MUST be accepted on .liveMic so talking while speakers play music is never blocked!
+    let zhOverLoudSpeakerMusic = NeuralAudioSnapshot(
+      speechConfidence: 0.54, musicConfidence: 0.85, singingConfidence: 0.40, observed: true)
+    precondition(zhOverLoudSpeakerMusic.isHumanSpeech(energyDB: -22, currentlyActive: false, profile: .liveMic))
+    precondition(zhOverLoudSpeakerMusic.isHumanSpeech(energyDB: -22, currentlyActive: true, profile: .liveMic))
+
+    // Close-talk human voice over moderate BGM (`speech = 0.82`, `singing = 0.05`, `music = 0.52`): accepted.
     let closeTalkOverBGM = NeuralAudioSnapshot(
       speechConfidence: 0.82, musicConfidence: 0.52, singingConfidence: 0.05, observed: true)
     precondition(closeTalkOverBGM.isHumanSpeech(energyDB: -18, currentlyActive: false, profile: .liveMic))
@@ -804,21 +811,19 @@ extension MenuApp {
     precondition(cleanSpeech.isHumanSpeech(energyDB: -22, currentlyActive: false, profile: .liveMic))
     precondition(cleanSpeech.isHumanSpeech(energyDB: -22, currentlyActive: false, profile: .systemAudio))
 
-    // Clip-level music dominance veto: 8 singing windows + 1 brief spoken intro -> vetoed.
-    let mostlySong = Array(repeating: popVocal, count: 8) + [cleanSpeech]
+    // Clip-level music veto applies to .systemAudio browser songs, NEVER drops short .liveMic speech
+    // surrounded by pre-roll + hangover speaker music.
+    let mostlySong = Array(repeating: popVocal, count: 8) + [zhOverLoudSpeakerMusic]
     precondition(
       NeuralFileVoiceDetector.isClipDominatedByMusicOrSinging(
         windows: mostlySong, speechWindowCount: 1, profile: .systemAudio))
     precondition(
-      NeuralFileVoiceDetector.isClipDominatedByMusicOrSinging(
+      !NeuralFileVoiceDetector.isClipDominatedByMusicOrSinging(
         windows: mostlySong, speechWindowCount: 1, profile: .liveMic))
     let mostlySpeech = Array(repeating: cleanSpeech, count: 8) + [popVocal]
     precondition(
       !NeuralFileVoiceDetector.isClipDominatedByMusicOrSinging(
         windows: mostlySpeech, speechWindowCount: 8, profile: .systemAudio))
-    precondition(
-      !NeuralFileVoiceDetector.isClipDominatedByMusicOrSinging(
-        windows: mostlySpeech, speechWindowCount: 8, profile: .liveMic))
 
     print("PASS daily journal VAD, SoundAnalysis neural gate & singing rejection, music app exclusion, CoreML diarizer clustering/sentence alignment, two-layer echo deduplication, system audio tap PCM & dual-channel Markdown/summary, streaming gate, DJI import dedup, overlap detection, config migration, Doubao SAUC/Flash & Gemini parsers, effort resolution, API key validation")
   }

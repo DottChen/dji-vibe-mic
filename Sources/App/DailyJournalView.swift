@@ -248,17 +248,6 @@ struct DailyJournalPane: View {
     return GroupedCard {
       VStack(spacing: 0) {
         HStack(spacing: 12) {
-          ZStack {
-            RoundedRectangle(cornerRadius: Studio.Radius.tile, style: .continuous)
-              .fill(enabled ? Studio.violetSoft : Studio.inset)
-              .overlay(
-                RoundedRectangle(cornerRadius: Studio.Radius.tile, style: .continuous)
-                  .strokeBorder(enabled ? Studio.violetBorder : Studio.insetBorder, lineWidth: 1))
-            TablerIcon(glyph: .headphones, size: 15, strokeWidth: 1.9)
-              .foregroundStyle(enabled ? Studio.violet : Studio.secondary)
-          }
-          .frame(width: 30, height: 30)
-
           VStack(alignment: .leading, spacing: 2) {
             Text(lang.text("同时录制电脑音频", "Record System Audio"))
               .font(.system(size: 13, weight: .medium))
@@ -314,15 +303,15 @@ struct DailyJournalPane: View {
           .controlSize(.small)
           .accessibilityIdentifier("daily.systemAudio")
         }
-        .padding(.horizontal, 14)
-        .frame(height: 52)
+        .padding(.horizontal, 16)
+        .frame(height: 50)
 
         if enabled {
-          FormDivider(inset: 14)
+          FormDivider(inset: 16)
           HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
               Text(lang.text("自动排除音乐软件", "Exclude Music Players"))
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Studio.white)
                 .lineLimit(1)
               Text(excludedMusicSubtitle)
@@ -345,12 +334,12 @@ struct DailyJournalPane: View {
             .controlSize(.small)
             .accessibilityIdentifier("daily.excludeMusicApps")
           }
-          .padding(.horizontal, 14)
-          .frame(height: 44)
+          .padding(.horizontal, 16)
+          .frame(height: 48)
         }
 
         if let sysError, enabled {
-          FormDivider(inset: 14)
+          FormDivider(inset: 16)
           HStack(spacing: 8) {
             TablerIcon(glyph: .alertTriangle, size: 12.5)
               .foregroundStyle(Studio.amber)
@@ -360,7 +349,7 @@ struct DailyJournalPane: View {
               .lineLimit(2)
             Spacer(minLength: 0)
           }
-          .padding(.horizontal, 14)
+          .padding(.horizontal, 16)
           .padding(.vertical, 8)
           .background(Studio.amberSoft.opacity(0.65))
         }
