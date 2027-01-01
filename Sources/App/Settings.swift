@@ -702,11 +702,35 @@ private struct AIPane: View {
   private var voiceprintSection: some View {
     let profiles = journal.voiceprintProfiles
     return VStack(alignment: .leading, spacing: Studio.sectionHeaderGap) {
-      SectionHeading(
-        title: lang.text("说话人声纹", "Speaker Voiceprints"),
-        trailing: lang.text(
-          "点击时间线说话人标签也可自动记住音色",
-          "Click any timeline speaker badge to learn their voice"))
+      HStack(alignment: .firstTextBaseline) {
+        Text(lang.text("说话人声纹", "Speaker Voiceprints"))
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(Studio.secondary)
+        Spacer()
+        if profiles.isEmpty {
+          Text(
+            lang.text(
+              "点击时间线说话人标签也可自动记住音色",
+              "Click any timeline speaker badge to learn their voice")
+          )
+          .font(.system(size: 11))
+          .foregroundStyle(Studio.tertiary)
+        } else {
+          Button(
+            journal.pipelinePhase == .diarizing
+              ? lang.text("正在匹配历史…", "Matching history…")
+              : lang.text("匹配历史记录", "Match History")
+          ) {
+            journal.scheduleHistoricalVoiceprintBackfill(
+              preferredDayKey: journal.selectedDayKey, enrolledName: nil)
+          }
+          .buttonStyle(.plain)
+          .font(.system(size: 11, weight: .medium))
+          .foregroundStyle(journal.pipelinePhase == .diarizing ? Studio.tertiary : Studio.blue)
+          .disabled(journal.pipelinePhase == .diarizing)
+        }
+      }
+      .padding(.horizontal, 4)
 
       GroupedCard {
         if !profiles.isEmpty {

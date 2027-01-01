@@ -1009,6 +1009,67 @@ extension MenuApp {
       precondition(reloaded.profile(named: "李四") != nil && reloaded.profile(named: "张三") == nil)
       reloaded.delete(id: pA.id)
       precondition(reloaded.allProfiles().count == 1)
+
+      // Historical backfill: uncached generic & untagged segments receive freshly extracted embeddings,
+      // matching speakers are renamed in manifest + Markdown, while unmatched embeddings stay cached.
+      let histRoot = tmpDir.appendingPathComponent("hist", isDirectory: true)
+      let histDay = "2026-12-30"
+      let histSegGeneric = DailySegment(
+        id: "hist-1", source: .systemAudio, sourceDetail: nil,
+        startDate: Date(), endDate: Date().addingTimeInterval(8),
+        rawDuration: 8, voicedDuration: 6, mergedOffset: 0, mergedDuration: 6,
+        transcript: [
+          TranscriptLine(startOffset: 0, endOffset: 3, wallClock: Date(), text: "第一句", speaker: "spk_1"),
+          TranscriptLine(startOffset: 3, endOffset: 6, wallClock: Date(), text: "第二句", speaker: "spk_2"),
+        ],
+        transcriptError: nil, speakerEmbeddings: nil)
+      let histSegUntagged = DailySegment(
+        id: "hist-2", source: .live, sourceDetail: nil,
+        startDate: Date().addingTimeInterval(20), endDate: Date().addingTimeInterval(25),
+        rawDuration: 5, voicedDuration: 4, mergedOffset: 6, mergedDuration: 4,
+        transcript: [
+          TranscriptLine(startOffset: 0, endOffset: 4, wallClock: Date(), text: "我来说一句", speaker: nil)
+        ],
+        transcriptError: nil, speakerEmbeddings: nil)
+      let histSegUnmatchedUntagged = DailySegment(
+        id: "hist-3", source: .live, sourceDetail: nil,
+        startDate: Date().addingTimeInterval(30), endDate: Date().addingTimeInterval(35),
+        rawDuration: 5, voicedDuration: 4, mergedOffset: 10, mergedDuration: 4,
+        transcript: [
+          TranscriptLine(startOffset: 0, endOffset: 4, wallClock: Date(), text: "陌生人发言", speaker: nil)
+        ],
+        transcriptError: nil, speakerEmbeddings: nil)
+      try? DailyStorage.saveManifest(
+        DailyManifest(dayKey: histDay, segments: [histSegGeneric, histSegUntagged, histSegUnmatchedUntagged]),
+        root: histRoot)
+
+      let sem = DispatchSemaphore(value: 0)
+      let actor = DailyPipelineActor()
+      let activeProfiles = reloaded.allProfiles()  // contains "李四" with embB
+      Task.detached {
+        let res = await actor.applyVoiceprintsAndEmbeddings(
+          dayKey: histDay,
+          extractedEmbeddings: [
+            "hist-1": ["spk_1": embB, "spk_2": embUnknown],
+            "hist-2": ["spk_1": embB],
+            "hist-3": ["spk_1": embUnknown],
+          ],
+          profiles: activeProfiles,
+          root: histRoot,
+          language: .chinese)
+        precondition(res.matchedSegmentCount == 2)
+        precondition(res.manifest.segments[0].transcript?[0].speaker == "李四")
+        precondition(res.manifest.segments[0].transcript?[1].speaker == "spk_2")
+        precondition(res.manifest.segments[0].speakerEmbeddings?["李四"] != nil)
+        precondition(res.manifest.segments[0].speakerEmbeddings?["spk_2"] != nil)
+        precondition(res.manifest.segments[1].transcript?[0].speaker == "李四")
+        precondition(res.manifest.segments[2].transcript?[0].speaker == nil)
+        precondition(res.manifest.segments[2].speakerEmbeddings?["spk_1"] != nil)
+        let md = (try? String(contentsOf: DailyStorage.markdownURL(root: histRoot, dayKey: histDay), encoding: .utf8)) ?? ""
+        precondition(md.contains("**李四**：第一句") && md.contains("**李四**：我来说一句"))
+        sem.signal()
+      }
+      sem.wait()
     }
 
     print("PASS daily journal VAD, SoundAnalysis neural gate & singing rejection, music app exclusion, PBFDAF loudspeaker AEC & double-talk, CoreML diarizer & voiceprint recognition, multi-day discovery, two-layer echo deduplication, system audio tap PCM & dual-channel Markdown/summary, streaming gate, DJI import dedup, overlap detection, config migration, Doubao SAUC/Flash & Gemini parsers, effort resolution, API key validation")

@@ -479,47 +479,87 @@ actor DailyPipelineActor {
     return (manifest, foundEmbedding)
   }
 
-  /// Retroactively matches any remaining unnamed generic speakers on `dayKey` that already have
-  /// cached WeSpeaker embeddings against saved `profiles`.
-  func applyVoiceprintsToCachedDay(
+  /// Merges freshly extracted segment embeddings (if any), retroactively matches all generic and
+  /// untagged historical speakers on `dayKey` against saved `profiles`, persists cached embeddings
+  /// for instant future matching, and regenerates `<dayKey>.md` whenever labels change.
+  func applyVoiceprintsAndEmbeddings(
     dayKey: String,
+    extractedEmbeddings: [String: [String: [Float]]] = [:],
     profiles: [VoiceprintProfile],
     root: URL,
     language: AppLanguage
-  ) -> DailyManifest {
+  ) -> (manifest: DailyManifest, matchedSegmentCount: Int) {
     var manifest = DailyStorage.loadManifest(root: root, dayKey: dayKey)
-    guard !profiles.isEmpty else { return manifest }
-    var changed = false
+    var embeddingsChanged = false
+    var transcriptsChanged = false
+    var matchedSegments = 0
+
     for idx in manifest.segments.indices {
-      guard let embMap = manifest.segments[idx].speakerEmbeddings, !embMap.isEmpty,
+      let segID = manifest.segments[idx].id
+      if let fresh = extractedEmbeddings[segID], !fresh.isEmpty {
+        var embMap = manifest.segments[idx].speakerEmbeddings ?? [:]
+        for (k, v) in fresh where embMap[k] == nil {
+          embMap[k] = v
+          embeddingsChanged = true
+        }
+        manifest.segments[idx].speakerEmbeddings = embMap
+      }
+
+      guard !profiles.isEmpty,
+        let embMap = manifest.segments[idx].speakerEmbeddings, !embMap.isEmpty,
         let lines = manifest.segments[idx].transcript, !lines.isEmpty
       else { continue }
+
+      let hadSpeakers = manifest.segments[idx].hasSpeakers
       let genericEmbs = embMap.filter { SpeakerIdentity.customName(for: $0.key) == nil }
       guard !genericEmbs.isEmpty else { continue }
       let matched = VoiceprintStore.matchClusterEmbeddings(genericEmbs, profiles: profiles)
       guard !matched.isEmpty else { continue }
-      changed = true
-      manifest.segments[idx].transcript = lines.map { line in
-        if let spk = SpeakerIdentity.normalize(line.speaker), let profile = matched[spk] {
-          return TranscriptLine(
+
+      var segTranscriptChanged = false
+      if hadSpeakers {
+        let updatedLines = lines.map { line -> TranscriptLine in
+          if let spk = SpeakerIdentity.normalize(line.speaker), let profile = matched[spk] {
+            segTranscriptChanged = true
+            return TranscriptLine(
+              startOffset: line.startOffset, endOffset: line.endOffset,
+              wallClock: line.wallClock, text: line.text, speaker: profile.name)
+          }
+          return line
+        }
+        if segTranscriptChanged {
+          manifest.segments[idx].transcript = updatedLines
+        }
+      } else if let wholeClipMatch = matched["spk_1"] {
+        // Older single-speaker historical clip without speaker tags: label cleanly when voiceprint matches.
+        segTranscriptChanged = true
+        manifest.segments[idx].transcript = lines.map { line in
+          TranscriptLine(
             startOffset: line.startOffset, endOffset: line.endOffset,
-            wallClock: line.wallClock, text: line.text, speaker: profile.name)
-        }
-        return line
-      }
-      var nextEmbMap = embMap
-      for (oldKey, profile) in matched {
-        if let vec = nextEmbMap.removeValue(forKey: oldKey) {
-          nextEmbMap[profile.name] = vec
+            wallClock: line.wallClock, text: line.text, speaker: wholeClipMatch.name)
         }
       }
-      manifest.segments[idx].speakerEmbeddings = nextEmbMap
+
+      if segTranscriptChanged {
+        transcriptsChanged = true
+        matchedSegments += 1
+        var nextEmbMap = embMap
+        for (oldKey, profile) in matched {
+          if let vec = nextEmbMap.removeValue(forKey: oldKey) {
+            nextEmbMap[profile.name] = vec
+          }
+        }
+        manifest.segments[idx].speakerEmbeddings = nextEmbMap
+      }
     }
-    if changed {
+
+    if embeddingsChanged || transcriptsChanged {
       try? DailyStorage.saveManifest(manifest, root: root)
+    }
+    if transcriptsChanged {
       _ = try? DailyMarkdown.write(manifest, root: root, language: language)
     }
-    return manifest
+    return (manifest, matchedSegments)
   }
 
   /// Renames all occurrences of `oldName` to `newName` in `dayKey` when a voiceprint profile is renamed.
@@ -1178,20 +1218,14 @@ final class DailyJournal: ObservableObject {
         }
       }
 
-      // Step 3: Enroll/refine persistent voiceprint profile & auto-name matching speakers on this day.
+      // Step 3: Enroll/refine persistent voiceprint profile & retroactively label all historical days!
       if let emb = embedding {
         _ = VoiceprintStore.shared.enroll(name: clean, embedding: emb)
         let profiles = VoiceprintStore.shared.allProfiles()
-        let refreshed = await self.pipeline.applyVoiceprintsToCachedDay(
-          dayKey: dayKey, profiles: profiles, root: root, language: lang)
         await MainActor.run {
           self.voiceprintProfiles = profiles
           self.diarizerModelState = LocalSpeakerDiarizer.isDownloaded() ? .ready : self.diarizerModelState
-          self.publishManifest(refreshed)
-          self.showNotice(
-            lang.text(
-              "已记住「\(clean)」的音色，后续将自动识别",
-              "Saved voiceprint for \(clean) — auto-recognized going forward"))
+          self.scheduleHistoricalVoiceprintBackfill(preferredDayKey: dayKey, enrolledName: clean)
         }
       }
     }
@@ -1253,7 +1287,6 @@ final class DailyJournal: ObservableObject {
             self.voiceprintError = err.localizedDescription
           case .success(let wavURL):
             self.isProcessingVoiceprint = true
-            let root = self.config.storageURL
             let activeDay = self.selectedDayKey
             Task { [weak self] in
               defer { try? FileManager.default.removeItem(at: wavURL) }
@@ -1278,18 +1311,13 @@ final class DailyJournal: ObservableObject {
                 }
                 _ = VoiceprintStore.shared.enroll(name: clean, embedding: emb)
                 let profiles = VoiceprintStore.shared.allProfiles()
-                let updated = await self.pipeline.applyVoiceprintsToCachedDay(
-                  dayKey: activeDay, profiles: profiles, root: root, language: lang)
                 await MainActor.run {
                   self.isProcessingVoiceprint = false
                   self.voiceprintRecordProgress = 0
                   self.diarizerModelState = .ready
                   self.voiceprintProfiles = profiles
-                  self.publishManifest(updated)
-                  self.showNotice(
-                    lang.text(
-                      "已录入「\(clean)」的声纹，后续录音将自动识别",
-                      "Enrolled voiceprint for \(clean)"))
+                  self.scheduleHistoricalVoiceprintBackfill(
+                    preferredDayKey: activeDay, enrolledName: clean)
                 }
               } catch {
                 await MainActor.run {
@@ -1311,6 +1339,87 @@ final class DailyJournal: ObservableObject {
     voiceprintRecordLevel = 0
   }
 
+  /// Retroactively matches saved voiceprints across the currently viewed day FIRST (for immediate
+  /// timeline feedback) and then across every other historical day on disk, extracting and caching
+  /// missing WeSpeaker embeddings directly from `<dayKey>-merged.m4a` without temporary files.
+  func scheduleHistoricalVoiceprintBackfill(preferredDayKey: String, enrolledName: String?) {
+    guard !preview else { return }
+    let root = config.storageURL
+    let lang = languageProvider()
+    let today = todayDayKey
+    let allDays = DailyStorage.listAvailableDayKeys(root: root, alwaysInclude: today)
+    var orderedDays: [String] = []
+    for candidate in [preferredDayKey, selectedDayKey] + allDays {
+      if !orderedDays.contains(candidate) {
+        orderedDays.append(candidate)
+      }
+    }
+
+    runPipelineJob(initialPhase: .diarizing) { [weak self] in
+      guard let self else { return }
+      let profiles = VoiceprintStore.shared.allProfiles()
+      guard !profiles.isEmpty else { return }
+
+      var totalMatched = 0
+      for (idx, day) in orderedDays.enumerated() {
+        await MainActor.run {
+          self.setActivePhase(
+            .diarizing,
+            detail: orderedDays.count > 1
+              ? lang.text(
+                "正在按声纹匹配历史记录 (\(day) · \(idx + 1)/\(orderedDays.count))…",
+                "Matching historical voiceprints (\(day) · \(idx + 1)/\(orderedDays.count))…")
+              : lang.text("正在按声纹匹配历史说话人…", "Matching historical speakers by voiceprint…"))
+        }
+
+        // Fast pass: immediately label any segments that already have cached WeSpeaker embeddings.
+        let fast = await self.pipeline.applyVoiceprintsAndEmbeddings(
+          dayKey: day, extractedEmbeddings: [:], profiles: profiles, root: root, language: lang)
+        if fast.matchedSegmentCount > 0 {
+          totalMatched += fast.matchedSegmentCount
+          await MainActor.run { self.publishManifest(fast.manifest) }
+        }
+
+        // Audio pass: extract & cache WeSpeaker embeddings for pre-v0.3.7 or cloud-only historical clips.
+        let mergedURL = DailyStorage.mergedAudioURL(root: root, dayKey: day)
+        if let extracted = try? await LocalSpeakerDiarizer.shared.extractMissingDayEmbeddings(
+          mergedAudioURL: mergedURL, segments: fast.manifest.segments),
+          !extracted.isEmpty
+        {
+          let updated = await self.pipeline.applyVoiceprintsAndEmbeddings(
+            dayKey: day, extractedEmbeddings: extracted, profiles: profiles, root: root,
+            language: lang)
+          if updated.matchedSegmentCount > 0 {
+            totalMatched += updated.matchedSegmentCount
+          }
+          await MainActor.run { self.publishManifest(updated.manifest) }
+        }
+      }
+
+      let matchedCount = totalMatched
+      await MainActor.run {
+        if let name = enrolledName {
+          if matchedCount > 0 {
+            self.showNotice(
+              lang.text(
+                "已记住「\(name)」的音色，并自动命名 \(matchedCount) 处历史片段",
+                "Saved voiceprint for \(name) and labeled \(matchedCount) historical clip(s)"))
+          } else {
+            self.showNotice(
+              lang.text(
+                "已记住「\(name)」的音色，后续录音将自动识别",
+                "Saved voiceprint for \(name) — auto-recognized going forward"))
+          }
+        } else if matchedCount > 0 {
+          self.showNotice(
+            lang.text(
+              "已按声纹自动命名 \(matchedCount) 处历史片段",
+              "Auto-labeled \(matchedCount) historical clip(s) by voiceprint"))
+        }
+      }
+    }
+  }
+
   func renameVoiceprintProfile(id: String, newName rawName: String) {
     let clean = VoiceprintStore.cleanName(rawName)
     guard !clean.isEmpty else { return }
@@ -1326,12 +1435,14 @@ final class DailyJournal: ObservableObject {
     if let oldName, oldName != clean {
       let root = config.storageURL
       let lang = languageProvider()
-      let dayKey = selectedDayKey
+      let allDays = DailyStorage.listAvailableDayKeys(root: root, alwaysInclude: todayDayKey)
       Task { [weak self] in
         guard let self else { return }
-        let updated = await self.pipeline.renameSpeakerAcrossDay(
-          dayKey: dayKey, oldName: oldName, newName: clean, root: root, language: lang)
-        await MainActor.run { self.publishManifest(updated) }
+        for day in allDays {
+          let updated = await self.pipeline.renameSpeakerAcrossDay(
+            dayKey: day, oldName: oldName, newName: clean, root: root, language: lang)
+          await MainActor.run { self.publishManifest(updated) }
+        }
       }
     }
   }

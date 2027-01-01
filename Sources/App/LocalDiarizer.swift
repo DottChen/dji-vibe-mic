@@ -325,10 +325,18 @@ actor LocalSpeakerDiarizer {
     onProgress: (@Sendable (Double) -> Void)? = nil
   ) async throws -> [Float]? {
     try await ensureModelsLoaded(onProgress: onProgress)
+    let allSamples = try Self.loadMono16kFloat(from: audioURL)
+    return try extractEmbedding(fromSamples: allSamples, timeRanges: timeRanges)
+  }
+
+  /// Extracts a 256-dim L2-normalized WeSpeaker embedding directly from 16 kHz mono samples in RAM.
+  private func extractEmbedding(
+    fromSamples allSamples: [Float],
+    timeRanges: [(start: Double, end: Double)]? = nil
+  ) throws -> [Float]? {
     guard let embModel = embeddingModel else {
       throw LocalDiarizerError.invalidModelOutput("Embedding model failed to load")
     }
-    let allSamples = try Self.loadMono16kFloat(from: audioURL)
     let samples: [Float]
     if let ranges = timeRanges, !ranges.isEmpty {
       var collected: [Float] = []
@@ -383,6 +391,102 @@ actor LocalSpeakerDiarizer {
     }
     guard let summed = accum, totalWeight > 0 else { return nil }
     return Self.l2Normalize(summed)
+  }
+
+  /// Fast zero-temp-file batch extractor for historical backfill: opens `<dayKey>-merged.m4a` once,
+  /// seeks directly to each uncached segment's `[mergedOffset, mergedOffset + mergedDuration]`,
+  /// and computes 256-dim WeSpeaker embeddings on ANE for every missing generic or untagged speaker.
+  func extractMissingDayEmbeddings(
+    mergedAudioURL: URL,
+    segments: [DailySegment],
+    onProgress: (@Sendable (Double) -> Void)? = nil
+  ) async throws -> [String: [String: [Float]]] {
+    guard FileManager.default.fileExists(atPath: mergedAudioURL.path) else { return [:] }
+
+    // Determine which segments actually need audio-level WeSpeaker extraction.
+    struct WorkItem {
+      let segment: DailySegment
+      let missingGenericKeys: [String]
+      let untaggedWholeClip: Bool
+    }
+    var work: [WorkItem] = []
+    for seg in segments {
+      guard !seg.fullText.isEmpty, seg.mergedDuration >= 0.35 else { continue }
+      let cached = seg.speakerEmbeddings ?? [:]
+      if seg.hasSpeakers {
+        let missing = seg.orderedSpeakers.filter {
+          SpeakerIdentity.customName(for: $0) == nil && cached[$0] == nil
+        }
+        if !missing.isEmpty {
+          work.append(WorkItem(segment: seg, missingGenericKeys: missing, untaggedWholeClip: false))
+        }
+      } else if cached.isEmpty && seg.mergedDuration <= 60.0 {
+        work.append(WorkItem(segment: seg, missingGenericKeys: [], untaggedWholeClip: true))
+      }
+    }
+    guard !work.isEmpty else { return [:] }
+
+    try await ensureModelsLoaded(onProgress: onProgress)
+    let file = try AVAudioFile(forReading: mergedAudioURL)
+    let srcFormat = file.processingFormat
+    guard srcFormat.sampleRate > 0 else { return [:] }
+    guard
+      let targetFormat = AVAudioFormat(
+        commonFormat: .pcmFormatFloat32, sampleRate: Self.sampleRate, channels: 1, interleaved: false)
+    else { return [:] }
+    let monoSrc = AVAudioFormat(
+      commonFormat: .pcmFormatFloat32, sampleRate: srcFormat.sampleRate, channels: 1,
+      interleaved: false)!
+    let converter =
+      srcFormat.sampleRate == Self.sampleRate
+      ? nil : AVAudioConverter(from: monoSrc, to: targetFormat)
+
+    var result: [String: [String: [Float]]] = [:]
+    for item in work {
+      let seg = item.segment
+      guard
+        let segSamples = try? Self.loadMono16kSlice(
+          from: file,
+          startSeconds: seg.mergedOffset,
+          durationSeconds: seg.mergedDuration,
+          converter: converter,
+          targetFormat: targetFormat),
+        segSamples.count >= 4_000
+      else { continue }
+
+      var segMap: [String: [Float]] = [:]
+      if item.untaggedWholeClip {
+        if let emb = try? extractEmbedding(fromSamples: segSamples, timeRanges: nil) {
+          segMap["spk_1"] = emb
+        }
+      } else {
+        let lines = seg.transcript ?? []
+        for spkKey in item.missingGenericKeys {
+          var ranges: [(start: Double, end: Double)] = []
+          for (i, line) in lines.enumerated() {
+            guard SpeakerIdentity.normalize(line.speaker) == spkKey else { continue }
+            let start = max(0, line.startOffset)
+            let end: Double = {
+              if line.endOffset > start + 0.05 { return line.endOffset }
+              if i + 1 < lines.count, lines[i + 1].startOffset > start + 0.05 {
+                return lines[i + 1].startOffset
+              }
+              return min(seg.mergedDuration, start + 2.5)
+            }()
+            ranges.append((start, end))
+          }
+          if let emb = try? extractEmbedding(
+            fromSamples: segSamples, timeRanges: ranges.isEmpty ? nil : ranges)
+          {
+            segMap[spkKey] = emb
+          }
+        }
+      }
+      if !segMap.isEmpty {
+        result[seg.id] = segMap
+      }
+    }
+    return result
   }
 
   /// Identifies already-diarized (e.g. cloud Gemini/OpenAI) generic speakers against saved voiceprint
@@ -1045,6 +1149,49 @@ actor LocalSpeakerDiarizer {
         out.append(
           contentsOf: VoiceActivityDetector.resampleTo16k(
             mono, fromRate: srcFormat.sampleRate, converter: converter, targetFormat: targetFormat))
+      } else {
+        out.append(contentsOf: mono)
+      }
+    }
+    return out
+  }
+
+  /// Seeks directly inside an already-open `AVAudioFile` and decodes only `[startSeconds, startSeconds + durationSeconds]`
+  /// into 16 kHz mono Float32 PCM (zero temp files, bounded memory even on multi-hour daily audio).
+  static func loadMono16kSlice(
+    from file: AVAudioFile,
+    startSeconds: Double,
+    durationSeconds: Double,
+    converter: AVAudioConverter?,
+    targetFormat: AVAudioFormat
+  ) throws -> [Float] {
+    let srcFormat = file.processingFormat
+    let srcRate = srcFormat.sampleRate
+    guard srcRate > 0, durationSeconds > 0 else { return [] }
+    let startFrame = max(0, min(file.length, AVAudioFramePosition((startSeconds * srcRate).rounded())))
+    let wantedFrames = max(0, min(file.length - startFrame, AVAudioFramePosition((durationSeconds * srcRate).rounded())))
+    guard wantedFrames > 0 else { return [] }
+
+    file.framePosition = startFrame
+    converter?.reset()
+
+    let chunkFrames: AVAudioFrameCount = 16_384
+    guard let readBuf = AVAudioPCMBuffer(pcmFormat: srcFormat, frameCapacity: chunkFrames) else {
+      throw LocalDiarizerError.audioLoadFailed("Failed to allocate slice buffer")
+    }
+    var out: [Float] = []
+    out.reserveCapacity(Int(Double(wantedFrames) * sampleRate / srcRate) + 512)
+    var remaining = wantedFrames
+    while remaining > 0 {
+      let toRead = AVAudioFrameCount(min(AVAudioFramePosition(chunkFrames), remaining))
+      try file.read(into: readBuf, frameCount: toRead)
+      if readBuf.frameLength == 0 { break }
+      remaining -= AVAudioFramePosition(readBuf.frameLength)
+      let mono = VoiceActivityDetector.smartMonoSamples(from: readBuf)
+      if let converter {
+        out.append(
+          contentsOf: VoiceActivityDetector.resampleTo16k(
+            mono, fromRate: srcRate, converter: converter, targetFormat: targetFormat))
       } else {
         out.append(contentsOf: mono)
       }
