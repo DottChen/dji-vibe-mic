@@ -436,7 +436,6 @@ private struct ShortcutsPane: View {
     let key = model.bindings[action]
     let on = model.bindings.enabled(action) && !disabled
     let lit = !disabled && feedback.highlight == action
-    let glyph: TablerGlyph = action == .dictate ? .link : .power
 
     return VStack(spacing: 0) {
       HStack(spacing: 10) {
@@ -444,10 +443,7 @@ private struct ShortcutsPane: View {
           guard !disabled else { return }
           feedback.play([action], reduced: reduced)
         } label: {
-          HStack(spacing: 10) {
-            TablerIcon(glyph: glyph, size: 17)
-              .foregroundStyle(disabled ? Studio.disabled : (lit ? Studio.blue : Studio.secondary))
-              .frame(width: 20)
+          HStack(spacing: 0) {
             Text(title)
               .font(.system(size: 13.5, weight: .medium))
               .foregroundStyle(disabled ? Studio.disabled : (lit ? Studio.blue : Studio.white))
