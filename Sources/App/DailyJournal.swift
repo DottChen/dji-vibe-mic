@@ -357,17 +357,22 @@ actor DailyPipelineActor {
     return manifest
   }
 
-  /// Extracts a segment's slice from the day's merged M4A so on-device CoreML diarization can run
-  /// completely off-actor without blocking live transcription.
+  /// Extracts a segment's slice from the day's merged M4A so on-device CoreML diarization and/or
+  /// voiceprint recognition can run completely off-actor without blocking live transcription.
   func extractSegmentForDiarization(
     dayKey: String,
     segmentID: String,
+    allowVoiceprintNamingOnly: Bool,
     root: URL
-  ) async -> (sliceURL: URL, lines: [TranscriptLine])? {
+  ) async -> (sliceURL: URL, lines: [TranscriptLine], needsFullDiarization: Bool)? {
     let manifest = DailyStorage.loadManifest(root: root, dayKey: dayKey)
     guard let seg = manifest.segments.first(where: { $0.id == segmentID }),
-      let lines = seg.transcript, !lines.isEmpty, !seg.hasSpeakers
+      let lines = seg.transcript, !lines.isEmpty
     else { return nil }
+    let needsFull = !seg.hasSpeakers
+    let needsNamingOnly = !needsFull && allowVoiceprintNamingOnly && seg.hasGenericSpeakers
+    guard needsFull || needsNamingOnly else { return nil }
+
     let mergedURL = DailyStorage.mergedAudioURL(root: root, dayKey: dayKey)
     guard FileManager.default.fileExists(atPath: mergedURL.path), seg.mergedDuration >= 0.35 else {
       return nil
@@ -378,18 +383,45 @@ actor DailyPipelineActor {
     do {
       try await DailyAudioMerger.extractSegment(
         from: mergedURL, offset: seg.mergedOffset, duration: seg.mergedDuration, to: sliceURL)
-      return (sliceURL, lines)
+      return (sliceURL, lines, needsFull)
     } catch {
       try? FileManager.default.removeItem(at: sliceURL)
       return nil
     }
   }
 
-  /// Atomically commits asynchronously computed speaker tags onto the latest manifest on disk.
+  /// Extracts a specific segment's slice from `<dayKey>-merged.m4a` to compute a speaker's voiceprint
+  /// on demand (used when renaming an older or cloud-diarized segment lacking cached embeddings).
+  func extractSegmentSlice(
+    dayKey: String,
+    segmentID: String,
+    root: URL
+  ) async -> (sliceURL: URL, segment: DailySegment)? {
+    let manifest = DailyStorage.loadManifest(root: root, dayKey: dayKey)
+    guard let seg = manifest.segments.first(where: { $0.id == segmentID }) else { return nil }
+    let mergedURL = DailyStorage.mergedAudioURL(root: root, dayKey: dayKey)
+    guard FileManager.default.fileExists(atPath: mergedURL.path), seg.mergedDuration >= 0.25 else {
+      return nil
+    }
+    let workDir = DailyStorage.workDirectory(root: root, dayKey: dayKey)
+    try? DailyStorage.ensureDirectory(workDir)
+    let sliceURL = workDir.appendingPathComponent("vp-\(seg.id)-\(UUID().uuidString).m4a")
+    do {
+      try await DailyAudioMerger.extractSegment(
+        from: mergedURL, offset: seg.mergedOffset, duration: seg.mergedDuration, to: sliceURL)
+      return (sliceURL, seg)
+    } catch {
+      try? FileManager.default.removeItem(at: sliceURL)
+      return nil
+    }
+  }
+
+  /// Atomically commits asynchronously computed speaker tags & embeddings onto the latest manifest.
   func commitDiarizedLines(
     dayKey: String,
     segmentID: String,
     lines: [TranscriptLine],
+    speakerEmbeddings: [String: [Float]],
     root: URL,
     language: AppLanguage,
     report: @escaping @Sendable (ProgressUpdate) -> Void
@@ -397,10 +429,136 @@ actor DailyPipelineActor {
     var manifest = DailyStorage.loadManifest(root: root, dayKey: dayKey)
     if let idx = manifest.segments.firstIndex(where: { $0.id == segmentID }) {
       manifest.segments[idx].transcript = lines
+      if !speakerEmbeddings.isEmpty {
+        var merged = manifest.segments[idx].speakerEmbeddings ?? [:]
+        for (k, v) in speakerEmbeddings { merged[k] = v }
+        manifest.segments[idx].speakerEmbeddings = merged
+      }
       try? DailyStorage.saveManifest(manifest, root: root)
       _ = try? DailyMarkdown.write(manifest, root: root, language: language)
     }
     report(ProgressUpdate(phase: .idle, status: "", dayKey: dayKey, manifest: manifest, error: nil))
+    return manifest
+  }
+
+  /// Renames a speaker inside a segment (and updates its cached embedding key) atomically on disk.
+  func renameSpeakerInSegment(
+    dayKey: String,
+    segmentID: String,
+    oldSpeaker: String,
+    newName: String,
+    embedding: [Float]?,
+    root: URL,
+    language: AppLanguage
+  ) -> (manifest: DailyManifest, cachedEmbedding: [Float]?) {
+    var manifest = DailyStorage.loadManifest(root: root, dayKey: dayKey)
+    var foundEmbedding: [Float]? = embedding
+    if let idx = manifest.segments.firstIndex(where: { $0.id == segmentID }) {
+      if let lines = manifest.segments[idx].transcript {
+        manifest.segments[idx].transcript = lines.map { line in
+          if SpeakerIdentity.normalize(line.speaker) == SpeakerIdentity.normalize(oldSpeaker) {
+            return TranscriptLine(
+              startOffset: line.startOffset, endOffset: line.endOffset,
+              wallClock: line.wallClock, text: line.text, speaker: newName)
+          }
+          return line
+        }
+      }
+      var embMap = manifest.segments[idx].speakerEmbeddings ?? [:]
+      if foundEmbedding == nil {
+        foundEmbedding = embMap[oldSpeaker]
+      }
+      if let emb = foundEmbedding {
+        embMap.removeValue(forKey: oldSpeaker)
+        embMap[newName] = emb
+        manifest.segments[idx].speakerEmbeddings = embMap
+      }
+      try? DailyStorage.saveManifest(manifest, root: root)
+      _ = try? DailyMarkdown.write(manifest, root: root, language: language)
+    }
+    return (manifest, foundEmbedding)
+  }
+
+  /// Retroactively matches any remaining unnamed generic speakers on `dayKey` that already have
+  /// cached WeSpeaker embeddings against saved `profiles`.
+  func applyVoiceprintsToCachedDay(
+    dayKey: String,
+    profiles: [VoiceprintProfile],
+    root: URL,
+    language: AppLanguage
+  ) -> DailyManifest {
+    var manifest = DailyStorage.loadManifest(root: root, dayKey: dayKey)
+    guard !profiles.isEmpty else { return manifest }
+    var changed = false
+    for idx in manifest.segments.indices {
+      guard let embMap = manifest.segments[idx].speakerEmbeddings, !embMap.isEmpty,
+        let lines = manifest.segments[idx].transcript, !lines.isEmpty
+      else { continue }
+      let genericEmbs = embMap.filter { SpeakerIdentity.customName(for: $0.key) == nil }
+      guard !genericEmbs.isEmpty else { continue }
+      let matched = VoiceprintStore.matchClusterEmbeddings(genericEmbs, profiles: profiles)
+      guard !matched.isEmpty else { continue }
+      changed = true
+      manifest.segments[idx].transcript = lines.map { line in
+        if let spk = SpeakerIdentity.normalize(line.speaker), let profile = matched[spk] {
+          return TranscriptLine(
+            startOffset: line.startOffset, endOffset: line.endOffset,
+            wallClock: line.wallClock, text: line.text, speaker: profile.name)
+        }
+        return line
+      }
+      var nextEmbMap = embMap
+      for (oldKey, profile) in matched {
+        if let vec = nextEmbMap.removeValue(forKey: oldKey) {
+          nextEmbMap[profile.name] = vec
+        }
+      }
+      manifest.segments[idx].speakerEmbeddings = nextEmbMap
+    }
+    if changed {
+      try? DailyStorage.saveManifest(manifest, root: root)
+      _ = try? DailyMarkdown.write(manifest, root: root, language: language)
+    }
+    return manifest
+  }
+
+  /// Renames all occurrences of `oldName` to `newName` in `dayKey` when a voiceprint profile is renamed.
+  func renameSpeakerAcrossDay(
+    dayKey: String,
+    oldName: String,
+    newName: String,
+    root: URL,
+    language: AppLanguage
+  ) -> DailyManifest {
+    var manifest = DailyStorage.loadManifest(root: root, dayKey: dayKey)
+    var changed = false
+    for idx in manifest.segments.indices {
+      guard let lines = manifest.segments[idx].transcript else { continue }
+      var segChanged = false
+      let updated = lines.map { line -> TranscriptLine in
+        if let spk = line.speaker, spk.caseInsensitiveCompare(oldName) == .orderedSame {
+          segChanged = true
+          return TranscriptLine(
+            startOffset: line.startOffset, endOffset: line.endOffset,
+            wallClock: line.wallClock, text: line.text, speaker: newName)
+        }
+        return line
+      }
+      if segChanged {
+        changed = true
+        manifest.segments[idx].transcript = updated
+        if var embMap = manifest.segments[idx].speakerEmbeddings,
+          let vec = embMap.removeValue(forKey: oldName)
+        {
+          embMap[newName] = vec
+          manifest.segments[idx].speakerEmbeddings = embMap
+        }
+      }
+    }
+    if changed {
+      try? DailyStorage.saveManifest(manifest, root: root)
+      _ = try? DailyMarkdown.write(manifest, root: root, language: language)
+    }
     return manifest
   }
 
@@ -523,6 +681,15 @@ final class DailyJournal: ObservableObject {
   @Published private(set) var noticeMessage: String?
   @Published private(set) var lastError: String?
   @Published private(set) var todayManifest: DailyManifest
+  @Published private(set) var selectedDayKey: String
+  @Published private(set) var selectedManifest: DailyManifest
+  @Published private(set) var availableDayKeys: [String]
+  @Published private(set) var voiceprintProfiles: [VoiceprintProfile]
+  @Published private(set) var isRecordingVoiceprint = false
+  @Published private(set) var isProcessingVoiceprint = false
+  @Published private(set) var voiceprintRecordProgress: Double = 0
+  @Published private(set) var voiceprintRecordLevel: Float = 0
+  @Published private(set) var voiceprintError: String?
 
   private let preview: Bool
   private let defaults: UserDefaults?
@@ -532,6 +699,7 @@ final class DailyJournal: ObservableObject {
   private let capture = LiveMicCapture()
   private let systemCapture = SystemAudioCapture()
   private let speakerRefTap = SpeakerReferenceTap()
+  private let voiceprintRecorder = VoiceprintSampleRecorder()
   private var isRunningSpeakerRefTap = false
   private var systemAudioPermissionConfirmed = false
   private var micLevel: Float = 0
@@ -572,6 +740,7 @@ final class DailyJournal: ObservableObject {
     self.diarizerModelState =
       preview ? .ready : (LocalSpeakerDiarizer.isDownloaded() ? .ready : .notDownloaded)
     let today = DailyStorage.dayKey(for: Date())
+    self.selectedDayKey = today
     if preview {
       let now = Date()
       self.isCapturing = true
@@ -582,7 +751,17 @@ final class DailyJournal: ObservableObject {
       self.liveLevel = 0.72
       self.pipelinePhase = .transcribing
       self.statusDetail = "正在转录实时语音…"
-      self.todayManifest = DailyManifest(
+      self.voiceprintProfiles = [
+        VoiceprintProfile(
+          id: "preview-vp-1", name: "Dott", embedding: [Float](repeating: 0.0625, count: 256),
+          sampleCount: 5, colorIndex: 0, updatedAt: now.addingTimeInterval(-3600)),
+        VoiceprintProfile(
+          id: "preview-vp-2", name: "Alex", embedding: [Float](repeating: -0.0625, count: 256),
+          sampleCount: 3, colorIndex: 1, updatedAt: now.addingTimeInterval(-1800)),
+      ]
+      let yesterday = DailyStorage.dayKey(for: now.addingTimeInterval(-86_400))
+      self.availableDayKeys = [today, yesterday]
+      let sampleManifest = DailyManifest(
         dayKey: today,
         segments: [
           DailySegment(
@@ -592,7 +771,8 @@ final class DailyJournal: ObservableObject {
             transcript: [
               TranscriptLine(
                 startOffset: 0, endOffset: 5, wallClock: now.addingTimeInterval(-19800),
-                text: "确认了单声道设置和发射器自动切麦方案，插在 CalDigit 扩展坞上信号和电平都很稳定。")
+                text: "确认了单声道设置和发射器自动切麦方案，插在 CalDigit 扩展坞上信号和电平都很稳定。",
+                speaker: "Dott")
             ], transcriptError: nil),
           DailySegment(
             id: "preview-2", source: .internal, sourceDetail: "TX01_MIC002_123015_enh.wav",
@@ -601,7 +781,8 @@ final class DailyJournal: ObservableObject {
             transcript: [
               TranscriptLine(
                 startOffset: 0, endOffset: 5, wallClock: now.addingTimeInterval(-14400),
-                text: "外出散步产品想法备忘：把每日录音汇总成结构化 Markdown 日报，并自动去重与电脑端重叠的时段。")
+                text: "外出散步产品想法备忘：把每日录音汇总成结构化 Markdown 日报，并自动去重与电脑端重叠的时段。",
+                speaker: "Dott")
             ], transcriptError: nil),
           DailySegment(
             id: "preview-3", source: .live, sourceDetail: nil,
@@ -619,7 +800,7 @@ final class DailyJournal: ObservableObject {
             transcript: [
               TranscriptLine(
                 startOffset: 0, endOffset: 11, wallClock: now.addingTimeInterval(-7200),
-                text: "这周版本重点是把电脑系统音频人声也接进来，开会戴耳机也能完整记下对方说的重点。", speaker: "speaker_0"),
+                text: "这周版本重点是把电脑系统音频人声也接进来，开会戴耳机也能完整记下对方说的重点。", speaker: "Alex"),
               TranscriptLine(
                 startOffset: 12, endOffset: 23, wallClock: now.addingTimeInterval(-7188),
                 text: "同意，纯背景音乐和提示音自动过滤掉，时间线里用独立标签标出电脑音频就行。", speaker: "speaker_1"),
@@ -640,10 +821,10 @@ final class DailyJournal: ObservableObject {
             transcript: [
               TranscriptLine(
                 startOffset: 0, endOffset: 12, wallClock: now.addingTimeInterval(-1800),
-                text: "背景音乐下的人声过滤测试已经通过了，音乐再响也不会误触。", speaker: "speaker_0"),
+                text: "背景音乐下的人声过滤测试已经通过了，音乐再响也不会误触。", speaker: "Alex"),
               TranscriptLine(
                 startOffset: 13, endOffset: 24, wallClock: now.addingTimeInterval(-1787),
-                text: "那接下来把豆包和 Gemini 的说话人识别接进来，方便开会时区分不同人。", speaker: "speaker_1"),
+                text: "那接下来把豆包和 Gemini 的说话人识别接进来，方便开会时区分不同人。", speaker: "Dott"),
               TranscriptLine(
                 startOffset: 25, endOffset: 38, wallClock: now.addingTimeInterval(-1775),
                 text: "没问题，时间线展开后按角色配色展示，复制和总结都会带上说话人标签。", speaker: "speaker_2"),
@@ -655,10 +836,10 @@ final class DailyJournal: ObservableObject {
             transcript: [
               TranscriptLine(
                 startOffset: 0, endOffset: 14, wallClock: now.addingTimeInterval(-420),
-                text: "这版时间线展开后会把连续同一人的话合并成一段，并给不同说话人配上独立颜色标签。", speaker: "speaker_0"),
+                text: "这版时间线展开后会把连续同一人的话合并成一段，并给不同说话人配上独立颜色标签。", speaker: "Dott"),
               TranscriptLine(
                 startOffset: 15, endOffset: 29, wallClock: now.addingTimeInterval(-405),
-                text: "看起来非常清晰，总结的时候也能直接分清谁提的观点和谁负责跟进。", speaker: "speaker_1"),
+                text: "看起来非常清晰，总结的时候也能直接分清谁提的观点和谁负责跟进。", speaker: "Alex"),
             ], transcriptError: nil),
         ],
         skippedOverlaps: [
@@ -672,8 +853,15 @@ final class DailyJournal: ObservableObject {
         totalInternalRawSeconds: 900,
         summaryMarkdown: "### 核心要点\n- 完成 VibeMic 每日录音与系统音频人声采集。",
         summaryUpdatedAt: now.addingTimeInterval(-600))
+      self.todayManifest = sampleManifest
+      self.selectedManifest = sampleManifest
     } else {
-      self.todayManifest = DailyStorage.loadManifest(root: loaded.storageURL, dayKey: today)
+      self.voiceprintProfiles = VoiceprintStore.shared.allProfiles()
+      self.availableDayKeys = DailyStorage.listAvailableDayKeys(
+        root: loaded.storageURL, alwaysInclude: today)
+      let loadedToday = DailyStorage.loadManifest(root: loaded.storageURL, dayKey: today)
+      self.todayManifest = loadedToday
+      self.selectedManifest = loadedToday
       startMountObserver()
     }
   }
@@ -685,9 +873,67 @@ final class DailyJournal: ObservableObject {
   }
 
   var todayDayKey: String { DailyStorage.dayKey(for: Date()) }
+  var isViewingToday: Bool { selectedDayKey == todayDayKey }
   var todayMarkdownURL: URL { DailyStorage.markdownURL(root: config.storageURL, dayKey: todayDayKey) }
   var todayMergedAudioURL: URL {
     DailyStorage.mergedAudioURL(root: config.storageURL, dayKey: todayDayKey)
+  }
+  var selectedMarkdownURL: URL {
+    DailyStorage.markdownURL(root: config.storageURL, dayKey: selectedDayKey)
+  }
+  var selectedMergedAudioURL: URL {
+    DailyStorage.mergedAudioURL(root: config.storageURL, dayKey: selectedDayKey)
+  }
+  var selectedDayDirectoryURL: URL {
+    DailyStorage.dayDirectory(root: config.storageURL, dayKey: selectedDayKey)
+  }
+
+  var canSelectOlderDay: Bool {
+    guard let idx = availableDayKeys.firstIndex(of: selectedDayKey) else { return false }
+    return idx + 1 < availableDayKeys.count
+  }
+
+  var canSelectNewerDay: Bool {
+    guard let idx = availableDayKeys.firstIndex(of: selectedDayKey) else { return false }
+    return idx > 0
+  }
+
+  func refreshAvailableDays() {
+    guard !preview else { return }
+    let today = todayDayKey
+    var days = DailyStorage.listAvailableDayKeys(root: config.storageURL, alwaysInclude: today)
+    if !days.contains(selectedDayKey) {
+      days.append(selectedDayKey)
+      days.sort(by: >)
+    }
+    availableDayKeys = days
+  }
+
+  func selectDay(_ dayKey: String) {
+    guard dayKey != selectedDayKey else { return }
+    selectedDayKey = dayKey
+    if preview { return }
+    refreshAvailableDays()
+    selectedManifest = DailyStorage.loadManifest(root: config.storageURL, dayKey: dayKey)
+    if dayKey == todayDayKey {
+      todayManifest = selectedManifest
+    }
+  }
+
+  func selectOlderDay() {
+    guard let idx = availableDayKeys.firstIndex(of: selectedDayKey),
+      idx + 1 < availableDayKeys.count
+    else { return }
+    selectDay(availableDayKeys[idx + 1])
+  }
+
+  func selectNewerDay() {
+    guard let idx = availableDayKeys.firstIndex(of: selectedDayKey), idx > 0 else { return }
+    selectDay(availableDayKeys[idx - 1])
+  }
+
+  func selectToday() {
+    selectDay(todayDayKey)
   }
 
   func refreshMicAuthorization() {
@@ -842,7 +1088,271 @@ final class DailyJournal: ObservableObject {
 
   func reloadTodayManifest() {
     guard !preview else { return }
+    refreshAvailableDays()
     todayManifest = DailyStorage.loadManifest(root: config.storageURL, dayKey: todayDayKey)
+    selectedManifest = DailyStorage.loadManifest(root: config.storageURL, dayKey: selectedDayKey)
+  }
+
+  // MARK: - Voiceprint Profile Enrollment & Speaker Naming
+
+  func refreshVoiceprintProfiles() {
+    guard !preview else { return }
+    voiceprintProfiles = VoiceprintStore.shared.allProfiles()
+  }
+
+  /// Names a speaker inside a timeline segment AND learns/refines their WeSpeaker voiceprint so
+  /// future recordings automatically recognize and reuse this name.
+  func assignSpeakerName(
+    _ rawName: String,
+    toRawSpeaker oldSpeaker: String,
+    inSegment segmentID: String,
+    dayKey: String
+  ) {
+    let clean = VoiceprintStore.cleanName(rawName)
+    guard !clean.isEmpty else { return }
+
+    if preview {
+      var updated = selectedManifest
+      if let idx = updated.segments.firstIndex(where: { $0.id == segmentID }),
+        let lines = updated.segments[idx].transcript
+      {
+        updated.segments[idx].transcript = lines.map { line in
+          if SpeakerIdentity.normalize(line.speaker) == SpeakerIdentity.normalize(oldSpeaker) {
+            return TranscriptLine(
+              startOffset: line.startOffset, endOffset: line.endOffset,
+              wallClock: line.wallClock, text: line.text, speaker: clean)
+          }
+          return line
+        }
+      }
+      selectedManifest = updated
+      if !voiceprintProfiles.contains(where: { $0.name.caseInsensitiveCompare(clean) == .orderedSame }) {
+        voiceprintProfiles.append(
+          VoiceprintProfile(
+            id: UUID().uuidString, name: clean,
+            embedding: [Float](repeating: 0.0625, count: 256), sampleCount: 1,
+            colorIndex: voiceprintProfiles.count % 6, updatedAt: Date()))
+      }
+      return
+    }
+
+    let root = config.storageURL
+    let lang = languageProvider()
+    Task { [weak self] in
+      guard let self else { return }
+      // Step 1: Immediately rename on disk + refresh UI so feedback feels instantaneous.
+      let result = await self.pipeline.renameSpeakerInSegment(
+        dayKey: dayKey, segmentID: segmentID, oldSpeaker: oldSpeaker, newName: clean,
+        embedding: nil, root: root, language: lang)
+      await MainActor.run {
+        self.publishManifest(result.manifest)
+      }
+
+      // Step 2: Obtain 256-dim WeSpeaker voiceprint (cached or extracted on-demand from merged.m4a).
+      var embedding = result.cachedEmbedding
+      if embedding == nil,
+        let extracted = await self.pipeline.extractSegmentSlice(
+          dayKey: dayKey, segmentID: segmentID, root: root)
+      {
+        defer { try? FileManager.default.removeItem(at: extracted.sliceURL) }
+        let lines = extracted.segment.transcript ?? []
+        var ranges: [(start: Double, end: Double)] = []
+        for (i, line) in lines.enumerated() {
+          guard SpeakerIdentity.normalize(line.speaker) == clean else { continue }
+          let start = max(0, line.startOffset)
+          let end: Double = {
+            if line.endOffset > start + 0.05 { return line.endOffset }
+            if i + 1 < lines.count, lines[i + 1].startOffset > start + 0.05 {
+              return lines[i + 1].startOffset
+            }
+            return min(extracted.segment.mergedDuration, start + 2.5)
+          }()
+          ranges.append((start, end))
+        }
+        embedding = try? await LocalSpeakerDiarizer.shared.extractSingleSpeakerEmbedding(
+          audioURL: extracted.sliceURL, timeRanges: ranges.isEmpty ? nil : ranges)
+        if let emb = embedding {
+          _ = await self.pipeline.renameSpeakerInSegment(
+            dayKey: dayKey, segmentID: segmentID, oldSpeaker: clean, newName: clean,
+            embedding: emb, root: root, language: lang)
+        }
+      }
+
+      // Step 3: Enroll/refine persistent voiceprint profile & auto-name matching speakers on this day.
+      if let emb = embedding {
+        _ = VoiceprintStore.shared.enroll(name: clean, embedding: emb)
+        let profiles = VoiceprintStore.shared.allProfiles()
+        let refreshed = await self.pipeline.applyVoiceprintsToCachedDay(
+          dayKey: dayKey, profiles: profiles, root: root, language: lang)
+        await MainActor.run {
+          self.voiceprintProfiles = profiles
+          self.diarizerModelState = LocalSpeakerDiarizer.isDownloaded() ? .ready : self.diarizerModelState
+          self.publishManifest(refreshed)
+          self.showNotice(
+            lang.text(
+              "已记住「\(clean)」的音色，后续将自动识别",
+              "Saved voiceprint for \(clean) — auto-recognized going forward"))
+        }
+      }
+    }
+  }
+
+  /// Records a 5-second live microphone sample, extracts a WeSpeaker voiceprint on-device, and
+  /// enrolls the named speaker directly into `VoiceprintStore`.
+  func enrollVoiceprintFromMic(name rawName: String) {
+    let clean = VoiceprintStore.cleanName(rawName)
+    let lang = languageProvider()
+    guard !clean.isEmpty else {
+      voiceprintError = lang.text("请先输入说话人名称", "Enter a speaker name first")
+      return
+    }
+    guard !isRecordingVoiceprint && !isProcessingVoiceprint else { return }
+    voiceprintError = nil
+
+    if preview {
+      if !voiceprintProfiles.contains(where: { $0.name.caseInsensitiveCompare(clean) == .orderedSame }) {
+        voiceprintProfiles.append(
+          VoiceprintProfile(
+            id: UUID().uuidString, name: clean,
+            embedding: [Float](repeating: 0.0625, count: 256), sampleCount: 1,
+            colorIndex: voiceprintProfiles.count % 6, updatedAt: Date()))
+      }
+      return
+    }
+
+    let status = AVCaptureDevice.authorizationStatus(for: .audio)
+    if status != .authorized {
+      requestMicrophoneAccess()
+      voiceprintError = lang.text("请先授予麦克风权限", "Please grant Microphone access first")
+      return
+    }
+
+    isRecordingVoiceprint = true
+    voiceprintRecordProgress = 0
+    voiceprintRecordLevel = 0
+    let preferredDev = MicInput.receiverDeviceID()
+
+    voiceprintRecorder.start(
+      durationSeconds: 5.0,
+      preferredDeviceID: preferredDev,
+      onProgress: { [weak self] progress, level in
+        DispatchQueue.main.async {
+          guard let self, self.isRecordingVoiceprint else { return }
+          self.voiceprintRecordProgress = progress
+          self.voiceprintRecordLevel = level
+        }
+      },
+      onComplete: { [weak self] result in
+        DispatchQueue.main.async {
+          guard let self else { return }
+          self.isRecordingVoiceprint = false
+          self.voiceprintRecordLevel = 0
+          switch result {
+          case .failure(let err):
+            self.voiceprintRecordProgress = 0
+            self.voiceprintError = err.localizedDescription
+          case .success(let wavURL):
+            self.isProcessingVoiceprint = true
+            let root = self.config.storageURL
+            let activeDay = self.selectedDayKey
+            Task { [weak self] in
+              defer { try? FileManager.default.removeItem(at: wavURL) }
+              guard let self else { return }
+              do {
+                let extractedEmb = try await LocalSpeakerDiarizer.shared
+                  .extractSingleSpeakerEmbedding(
+                    audioURL: wavURL,
+                    onProgress: { [weak self] pct in
+                      DispatchQueue.main.async {
+                        self?.diarizerModelState = pct >= 1.0 ? .ready : .downloading(pct)
+                      }
+                    })
+                guard let emb = extractedEmb else {
+                  throw NSError(
+                    domain: "VibeMic.Voiceprint", code: 3,
+                    userInfo: [
+                      NSLocalizedDescriptionKey: lang.text(
+                        "未检测到清晰语音，请靠近麦克风重试",
+                        "No clear speech detected — speak closer to the mic and retry")
+                    ])
+                }
+                _ = VoiceprintStore.shared.enroll(name: clean, embedding: emb)
+                let profiles = VoiceprintStore.shared.allProfiles()
+                let updated = await self.pipeline.applyVoiceprintsToCachedDay(
+                  dayKey: activeDay, profiles: profiles, root: root, language: lang)
+                await MainActor.run {
+                  self.isProcessingVoiceprint = false
+                  self.voiceprintRecordProgress = 0
+                  self.diarizerModelState = .ready
+                  self.voiceprintProfiles = profiles
+                  self.publishManifest(updated)
+                  self.showNotice(
+                    lang.text(
+                      "已录入「\(clean)」的声纹，后续录音将自动识别",
+                      "Enrolled voiceprint for \(clean)"))
+                }
+              } catch {
+                await MainActor.run {
+                  self.isProcessingVoiceprint = false
+                  self.voiceprintRecordProgress = 0
+                  self.voiceprintError = error.localizedDescription
+                }
+              }
+            }
+          }
+        }
+      })
+  }
+
+  func cancelVoiceprintRecording() {
+    voiceprintRecorder.cancel()
+    isRecordingVoiceprint = false
+    voiceprintRecordProgress = 0
+    voiceprintRecordLevel = 0
+  }
+
+  func renameVoiceprintProfile(id: String, newName rawName: String) {
+    let clean = VoiceprintStore.cleanName(rawName)
+    guard !clean.isEmpty else { return }
+    let oldName = voiceprintProfiles.first(where: { $0.id == id })?.name
+    if preview {
+      if let idx = voiceprintProfiles.firstIndex(where: { $0.id == id }) {
+        voiceprintProfiles[idx].name = clean
+      }
+      return
+    }
+    _ = VoiceprintStore.shared.rename(id: id, newName: clean)
+    voiceprintProfiles = VoiceprintStore.shared.allProfiles()
+    if let oldName, oldName != clean {
+      let root = config.storageURL
+      let lang = languageProvider()
+      let dayKey = selectedDayKey
+      Task { [weak self] in
+        guard let self else { return }
+        let updated = await self.pipeline.renameSpeakerAcrossDay(
+          dayKey: dayKey, oldName: oldName, newName: clean, root: root, language: lang)
+        await MainActor.run { self.publishManifest(updated) }
+      }
+    }
+  }
+
+  func deleteVoiceprintProfile(id: String) {
+    if preview {
+      voiceprintProfiles.removeAll { $0.id == id }
+      return
+    }
+    VoiceprintStore.shared.delete(id: id)
+    voiceprintProfiles = VoiceprintStore.shared.allProfiles()
+  }
+
+  private func publishManifest(_ manifest: DailyManifest) {
+    refreshAvailableDays()
+    if manifest.dayKey == todayDayKey {
+      todayManifest = manifest
+    }
+    if manifest.dayKey == selectedDayKey {
+      selectedManifest = manifest
+    }
   }
 
   func dismissError() {
@@ -911,10 +1421,23 @@ final class DailyJournal: ObservableObject {
       dayKey: todayDayKey, forceRetranscribe: forceRetranscribe, forceSummarize: true)
   }
 
+  func summarizeSelectedDay(forceRetranscribe: Bool = false) {
+    guard !preview else { return }
+    scheduleSummarize(
+      dayKey: selectedDayKey, forceRetranscribe: forceRetranscribe, forceSummarize: true)
+  }
+
   func openTodayMarkdown() {
+    openMarkdown(forDayKey: todayDayKey)
+  }
+
+  func openSelectedMarkdown() {
+    openMarkdown(forDayKey: selectedDayKey)
+  }
+
+  private func openMarkdown(forDayKey day: String) {
     guard !preview else { return }
     let root = config.storageURL
-    let day = todayDayKey
     let mdURL = DailyStorage.markdownURL(root: root, dayKey: day)
     if !FileManager.default.fileExists(atPath: mdURL.path) {
       let manifest = DailyStorage.loadManifest(root: root, dayKey: day)
@@ -930,9 +1453,22 @@ final class DailyJournal: ObservableObject {
     NSWorkspace.shared.open(root)
   }
 
+  /// Opens the currently selected day's folder (`<root>/<YYYY-MM-DD>/`), creating or falling back
+  /// cleanly to `<root>` if no files exist for that date yet.
+  func openSelectedFolder() {
+    guard !preview else { return }
+    let dayDir = DailyStorage.dayDirectory(root: config.storageURL, dayKey: selectedDayKey)
+    if FileManager.default.fileExists(atPath: dayDir.path) {
+      NSWorkspace.shared.open(dayDir)
+    } else {
+      openStorageFolder()
+    }
+  }
+
   func shutdown(_ done: @escaping @MainActor () -> Void) {
     retryCaptureWork?.cancel()
     retryCaptureWork = nil
+    voiceprintRecorder.cancel()
     DailySummarizer.cancelAllActiveCLIs()
     let stopMic = isCapturingMic
     let stopSys = isCapturingSystemAudio
@@ -1183,9 +1719,7 @@ final class DailyJournal: ObservableObject {
         : await pipeline.recordRawLiveSeconds(
           seconds, dayKey: markDay, root: root, language: lang)
       await MainActor.run {
-        if markDay == self.todayDayKey {
-          self.todayManifest = manifest
-        }
+        self.publishManifest(manifest)
         if markDay != nowDay && self.config.autoSummarize {
           self.activeCaptureDayKey = nowDay
           self.scheduleSummarize(dayKey: markDay, forceRetranscribe: false, forceSummarize: false)
@@ -1196,10 +1730,13 @@ final class DailyJournal: ObservableObject {
 
   private func handleCompletedChunk(_ chunk: CompletedLiveChunk, source: RecordingSource) {
     sessionHadChunks = true
-    activeCaptureDayKey = DailyStorage.dayKey(for: chunk.startDate)
+    let chunkDay = DailyStorage.dayKey(for: chunk.startDate)
+    activeCaptureDayKey = chunkDay
     let cfg = config
     let lang = languageProvider()
-    let priorIDs = Set(todayManifest.segments.map(\.id))
+    let priorIDs = Set(
+      DailyStorage.loadManifest(root: cfg.storageURL, dayKey: chunkDay).segments.map(\.id))
+    let hasSavedVoiceprints = !VoiceprintStore.shared.allProfiles().isEmpty
     runPipelineJob(initialPhase: .transcribing) { [weak self] in
       guard let self else { return }
       let manifest = await self.pipeline.ingestLiveChunk(
@@ -1208,13 +1745,14 @@ final class DailyJournal: ObservableObject {
         DispatchQueue.main.async { self?.apply(update) }
       }
       await MainActor.run {
-        if manifest.dayKey == self.todayDayKey {
-          self.todayManifest = manifest
-        }
+        self.publishManifest(manifest)
       }
       if cfg.enableSpeakerDiarization {
         let newIDs = manifest.segments
-          .filter { !priorIDs.contains($0.id) && !$0.hasSpeakers && !$0.fullText.isEmpty }
+          .filter { seg in
+            guard !priorIDs.contains(seg.id), !seg.fullText.isEmpty else { return false }
+            return !seg.hasSpeakers || (hasSavedVoiceprints && seg.hasGenericSpeakers)
+          }
           .map(\.id)
         if !newIDs.isEmpty {
           await MainActor.run {
@@ -1225,8 +1763,8 @@ final class DailyJournal: ObservableObject {
     }
   }
 
-  /// Runs on-device CoreML Pyannote + WeSpeaker speaker diarization asynchronously off-actor
-  /// so live Doubao / Apple transcription is never delayed while speaker labels backfill smoothly.
+  /// Runs on-device CoreML Pyannote + WeSpeaker speaker diarization and voiceprint matching
+  /// asynchronously off-actor so live transcription is never delayed while names backfill smoothly.
   private func scheduleAsyncDiarization(dayKey: String, segmentIDs: [String]?) {
     let cfg = config
     let lang = languageProvider()
@@ -1246,10 +1784,14 @@ final class DailyJournal: ObservableObject {
   ) async {
     let root = cfg.storageURL
     let current = DailyStorage.loadManifest(root: root, dayKey: dayKey)
+    let savedProfiles = VoiceprintStore.shared.allProfiles()
     let targets: [String] = {
       if let segmentIDs { return segmentIDs }
       return current.segments
-        .filter { !$0.hasSpeakers && !$0.fullText.isEmpty }
+        .filter { seg in
+          guard !seg.fullText.isEmpty else { return false }
+          return !seg.hasSpeakers || (!savedProfiles.isEmpty && seg.hasGenericSpeakers)
+        }
         .map(\.id)
     }()
     guard !targets.isEmpty else { return }
@@ -1261,44 +1803,57 @@ final class DailyJournal: ObservableObject {
     for (pos, segID) in targets.enumerated() {
       guard
         let extracted = await pipeline.extractSegmentForDiarization(
-          dayKey: dayKey, segmentID: segID, root: root)
+          dayKey: dayKey, segmentID: segID, allowVoiceprintNamingOnly: !savedProfiles.isEmpty,
+          root: root)
       else { continue }
       defer { try? FileManager.default.removeItem(at: extracted.sliceURL) }
 
       let statusText =
         targets.count > 1
         ? lang.text(
-          "正在本机识别说话人 (\(pos + 1)/\(targets.count))…",
-          "Identifying speakers locally (\(pos + 1)/\(targets.count))…")
-        : lang.text("正在本机识别说话人…", "Identifying speakers locally…")
+          "正在识别说话人 (\(pos + 1)/\(targets.count))…",
+          "Identifying speakers (\(pos + 1)/\(targets.count))…")
+        : lang.text("正在识别说话人…", "Identifying speakers…")
       report(
         DailyPipelineActor.ProgressUpdate(
           phase: .diarizing, status: statusText, dayKey: dayKey, manifest: nil, error: nil))
 
-      do {
-        let attributed = try await LocalSpeakerDiarizer.shared.attributeSpeakers(
-          to: extracted.lines, audioURL: extracted.sliceURL
-        ) { [weak self] pct in
-          DispatchQueue.main.async {
-            guard let self else { return }
-            self.diarizerModelState = pct >= 1.0 ? .ready : .downloading(pct)
-            if pct < 1.0 {
-              self.setActivePhase(
-                .diarizing,
-                detail: lang.text(
-                  "首次下载本地声纹模型 (\(Int((pct * 100).rounded()))%)…",
-                  "Downloading local voiceprint model (\(Int((pct * 100).rounded()))%)…"))
-            }
+      let progressHandler: @Sendable (Double) -> Void = { [weak self] pct in
+        DispatchQueue.main.async {
+          guard let self else { return }
+          self.diarizerModelState = pct >= 1.0 ? .ready : .downloading(pct)
+          if pct < 1.0 {
+            self.setActivePhase(
+              .diarizing,
+              detail: lang.text(
+                "首次下载声纹模型 (\(Int((pct * 100).rounded()))%)…",
+                "Downloading voiceprint model (\(Int((pct * 100).rounded()))%)…"))
           }
+        }
+      }
+
+      do {
+        let attributed: [TranscriptLine]
+        let embeddings: [String: [Float]]
+        if extracted.needsFullDiarization {
+          let res = try await LocalSpeakerDiarizer.shared.attributeSpeakersWithVoiceprints(
+            to: extracted.lines, audioURL: extracted.sliceURL, profiles: savedProfiles,
+            onProgress: progressHandler)
+          attributed = res.lines
+          embeddings = res.speakerEmbeddings
+        } else {
+          let res = try await LocalSpeakerDiarizer.shared.identifyNamedSpeakers(
+            in: extracted.lines, audioURL: extracted.sliceURL, profiles: savedProfiles,
+            onProgress: progressHandler)
+          attributed = res.lines
+          embeddings = res.speakerEmbeddings
         }
         await MainActor.run { self.diarizerModelState = .ready }
         let updated = await pipeline.commitDiarizedLines(
-          dayKey: dayKey, segmentID: segID, lines: attributed,
+          dayKey: dayKey, segmentID: segID, lines: attributed, speakerEmbeddings: embeddings,
           root: root, language: lang, report: report)
         await MainActor.run {
-          if updated.dayKey == self.todayDayKey {
-            self.todayManifest = updated
-          }
+          self.publishManifest(updated)
         }
       } catch {
         await MainActor.run {
@@ -1329,19 +1884,21 @@ final class DailyJournal: ObservableObject {
         dayKey: dayKey, forceRetranscribe: forceRetranscribe,
         config: cfg, language: lang, report: report)
       await MainActor.run {
-        if afterTx.dayKey == self.todayDayKey {
-          self.todayManifest = afterTx
-        }
+        self.publishManifest(afterTx)
       }
 
-      // Step 1.5 (off-actor CoreML ANE): backfill speaker labels on segments lacking cloud speakers.
+      // Step 1.5 (off-actor CoreML ANE): backfill speaker labels & voiceprint names.
       if cfg.enableSpeakerDiarization {
-        let missingSpeakers = afterTx.segments
-          .filter { !$0.hasSpeakers && !$0.fullText.isEmpty }
+        let hasProfiles = !VoiceprintStore.shared.allProfiles().isEmpty
+        let needsWork = afterTx.segments
+          .filter { seg in
+            guard !seg.fullText.isEmpty else { return false }
+            return !seg.hasSpeakers || (hasProfiles && seg.hasGenericSpeakers)
+          }
           .map(\.id)
-        if !missingSpeakers.isEmpty {
+        if !needsWork.isEmpty {
           await self.runLocalDiarizationPass(
-            dayKey: dayKey, segmentIDs: missingSpeakers, config: cfg, language: lang)
+            dayKey: dayKey, segmentIDs: needsWork, config: cfg, language: lang)
         }
       }
 
@@ -1386,9 +1943,7 @@ final class DailyJournal: ObservableObject {
         markdown: resultMarkdown, providerLabel: resultLabel,
         summarizedSegmentIDs: summarizedIDs, error: resultErr, report: report)
       await MainActor.run {
-        if finalManifest.dayKey == self.todayDayKey {
-          self.todayManifest = finalManifest
-        }
+        self.publishManifest(finalManifest)
       }
     }
   }
@@ -1463,8 +2018,8 @@ final class DailyJournal: ObservableObject {
     } else if update.manifest != nil {
       lastError = nil
     }
-    if let manifest = update.manifest, manifest.dayKey == todayDayKey {
-      todayManifest = manifest
+    if let manifest = update.manifest {
+      publishManifest(manifest)
     }
   }
 }

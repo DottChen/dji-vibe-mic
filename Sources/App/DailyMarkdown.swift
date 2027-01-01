@@ -123,7 +123,7 @@ nonisolated enum DailyMarkdown {
             let stamp = fullTimeFormatter.string(from: line.wallClock)
             if let spkIdx = seg.speakerIndex(for: line.speaker) {
               let label = SpeakerIdentity.displayLabel(
-                orderIndex: spkIdx, source: seg.source, language: language)
+                rawSpeaker: line.speaker, orderIndex: spkIdx, source: seg.source, language: language)
               let sep = language == .chinese ? "：" : ": "
               out.append("- `\(stamp)` **\(label)**\(sep)\(line.text)")
             } else {

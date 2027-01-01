@@ -915,7 +915,103 @@ extension MenuApp {
       precondition(hp.cleaned == indepMic, "Headphone passthrough must leave mic samples untouched")
     }
 
-    print("PASS daily journal VAD, SoundAnalysis neural gate & singing rejection, music app exclusion, PBFDAF loudspeaker AEC & double-talk, CoreML diarizer clustering/sentence alignment, two-layer echo deduplication, system audio tap PCM & dual-channel Markdown/summary, streaming gate, DJI import dedup, overlap detection, config migration, Doubao SAUC/Flash & Gemini parsers, effort resolution, API key validation")
+    // 17. Voiceprint profile enrollment, 1-to-1 cosine matching, ambiguity guard, named speakers,
+    // and multi-day discovery.
+    do {
+      let tmpDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("vibemic-vp-test-\(UUID().uuidString)", isDirectory: true)
+      defer { try? FileManager.default.removeItem(at: tmpDir) }
+      try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+
+      let storeURL = tmpDir.appendingPathComponent("voiceprints.json")
+      let store = VoiceprintStore(fileURL: storeURL)
+
+      var embA = [Float](repeating: 0, count: 256)
+      embA[0] = 1.0
+      var embB = [Float](repeating: 0, count: 256)
+      embB[1] = 1.0
+      var embUnknown = [Float](repeating: 0, count: 256)
+      embUnknown[2] = 1.0
+
+      let pA = store.enroll(name: "Dott", embedding: embA)!
+      let pB = store.enroll(name: "张三", embedding: embB)!
+      precondition(pA.colorIndex != pB.colorIndex)
+      precondition(store.allProfiles().count == 2)
+
+      // Incremental centroid update keeps sampleCount incrementing and persists to disk.
+      var embA2 = [Float](repeating: 0, count: 256)
+      embA2[0] = 0.96
+      embA2[3] = 0.28
+      let updatedA = store.enroll(name: "dott", embedding: embA2)!
+      precondition(updatedA.sampleCount == 2)
+      let reloaded = VoiceprintStore(fileURL: storeURL)
+      precondition(reloaded.allProfiles().count == 2)
+      precondition(reloaded.profile(named: "Dott")?.sampleCount == 2)
+
+      // Matching: close vector matches Dott, orthogonal vector stays unmatched, 1-to-1 prevents duplicates.
+      var probeA = [Float](repeating: 0, count: 256)
+      probeA[0] = 0.95
+      probeA[4] = 0.31
+      var probeAWeak = [Float](repeating: 0, count: 256)
+      probeAWeak[0] = 0.85
+      probeAWeak[5] = 0.52
+      let matched = VoiceprintStore.matchClusterEmbeddings(
+        ["spk_1": probeA, "spk_2": probeAWeak, "spk_3": embUnknown],
+        profiles: reloaded.allProfiles())
+      precondition(matched["spk_1"]?.name == "dott")
+      precondition(matched["spk_2"] == nil, "Same profile must never match two clusters in one clip")
+      precondition(matched["spk_3"] == nil, "Unrelated voice must remain generic")
+
+      // Ambiguity margin guard: equidistant vector between Dott and 张三 stays generic.
+      var halfway = [Float](repeating: 0, count: 256)
+      halfway[0] = 0.7071
+      halfway[1] = 0.7071
+      let ambig = VoiceprintStore.matchClusterEmbeddings(
+        ["spk_1": halfway], profiles: reloaded.allProfiles())
+      precondition(ambig.isEmpty, "Ambiguous midpoint embedding must not mislabel")
+
+      // Custom speaker names vs generic IDs & Markdown/Summarizer propagation.
+      precondition(SpeakerIdentity.customName(for: "spk_1") == nil)
+      precondition(SpeakerIdentity.customName(for: "speaker_0") == nil)
+      precondition(SpeakerIdentity.customName(for: "A") == nil)
+      precondition(SpeakerIdentity.customName(for: "张三") == "张三")
+      precondition(SpeakerIdentity.customName(for: "Dott") == "Dott")
+      precondition(SpeakerIdentity.shortGlyph(rawSpeaker: "张三", orderIndex: 0) == "张")
+      precondition(SpeakerIdentity.shortGlyph(rawSpeaker: "Dott", orderIndex: 0) == "D")
+      precondition(SpeakerIdentity.shortGlyph(rawSpeaker: "spk_2", orderIndex: 1) == "2")
+
+      let namedSeg = DailySegment(
+        id: "vp-seg-1", source: .systemAudio, sourceDetail: nil,
+        startDate: Date(), endDate: Date().addingTimeInterval(10),
+        rawDuration: 10, voicedDuration: 8, mergedOffset: 0, mergedDuration: 8,
+        transcript: [
+          TranscriptLine(startOffset: 0, endOffset: 4, wallClock: Date(), text: "你好", speaker: "张三"),
+          TranscriptLine(startOffset: 4, endOffset: 8, wallClock: Date(), text: "你好呀", speaker: "spk_2"),
+        ],
+        transcriptError: nil,
+        speakerEmbeddings: ["张三": embB])
+      let namedManifest = DailyManifest(dayKey: "2027-01-01", segments: [namedSeg])
+      let renderedMD = DailyMarkdown.render(namedManifest, language: .chinese)
+      precondition(renderedMD.contains("**张三**：你好"))
+      precondition(renderedMD.contains("**对方 2**：你好呀"))
+      let promptText = DailySummarizer.buildPrompt(manifest: namedManifest, language: .chinese)
+      precondition(promptText.contains("[张三] 你好"))
+
+      // Multi-day discovery sorted descending, always including today.
+      let root = tmpDir.appendingPathComponent("days", isDirectory: true)
+      try? DailyStorage.saveManifest(DailyManifest(dayKey: "2026-12-29"), root: root)
+      try? DailyStorage.saveManifest(DailyManifest(dayKey: "2026-12-31"), root: root)
+      let days = DailyStorage.listAvailableDayKeys(root: root, alwaysInclude: "2027-01-01")
+      precondition(days == ["2027-01-01", "2026-12-31", "2026-12-29"])
+
+      // Rename & delete profile.
+      _ = reloaded.rename(id: pB.id, newName: "李四")
+      precondition(reloaded.profile(named: "李四") != nil && reloaded.profile(named: "张三") == nil)
+      reloaded.delete(id: pA.id)
+      precondition(reloaded.allProfiles().count == 1)
+    }
+
+    print("PASS daily journal VAD, SoundAnalysis neural gate & singing rejection, music app exclusion, PBFDAF loudspeaker AEC & double-talk, CoreML diarizer & voiceprint recognition, multi-day discovery, two-layer echo deduplication, system audio tap PCM & dual-channel Markdown/summary, streaming gate, DJI import dedup, overlap detection, config migration, Doubao SAUC/Flash & Gemini parsers, effort resolution, API key validation")
   }
 
   // --render also exercises the real Metal pipeline instead of accepting the fallback image.

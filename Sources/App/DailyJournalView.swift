@@ -6,10 +6,20 @@ struct DailyJournalPane: View {
   @ObservedObject var journal: DailyJournal
   @Environment(\.accessibilityReduceMotion) private var reduced
 
+  @StateObject private var player = SegmentAudioPlayer()
   @State private var hoveredSegmentID: String?
   @State private var expandedSegmentID: String?
   @State private var copiedSegmentID: String?
   @State private var hoveringLiveTile = false
+  @State private var namingTurnTarget: SpeakerNamingTarget?
+
+  private struct SpeakerNamingTarget: Identifiable, Equatable {
+    let segmentID: String
+    let rawSpeaker: String
+    let orderIndex: Int
+    let source: RecordingSource
+    var id: String { "\(segmentID)::\(rawSpeaker)" }
+  }
 
   init(model: AppModel, journal: DailyJournal, initialExpandedID: String? = nil) {
     self.model = model
@@ -18,7 +28,10 @@ struct DailyJournalPane: View {
   }
 
   private var lang: AppLanguage { model.language }
-  private var manifest: DailyManifest { journal.todayManifest }
+  private var manifest: DailyManifest { journal.selectedManifest }
+  private var hasMergedAudioForDay: Bool {
+    model.preview || FileManager.default.fileExists(atPath: journal.selectedMergedAudioURL.path)
+  }
 
   private var captureStatus: (text: String, tone: StatusTone) {
     if journal.isCapturing {
@@ -75,6 +88,8 @@ struct DailyJournalPane: View {
   var body: some View {
     VStack(spacing: 0) {
       PaneHeader(lang.text("每日录音", "Daily Journal")) {
+        dateSwitcherControl
+
         Toggle(
           lang.text("每日录音", "Daily Journal"),
           isOn: Binding(
@@ -88,38 +103,147 @@ struct DailyJournalPane: View {
 
       ScrollView {
         VStack(alignment: .leading, spacing: Studio.sectionGap) {
-          todayHeroSection
-          systemAudioSection
           timelineSection
+          dayOverviewSection
+          systemAudioSection
           storageSection
         }
         .padding(.horizontal, Studio.contentPadding)
         .padding(.vertical, Studio.paneVerticalPadding)
       }
     }
+    .onAppear {
+      journal.refreshAvailableDays()
+      journal.refreshVoiceprintProfiles()
+    }
+    .onChange(of: journal.selectedDayKey) {
+      player.stop()
+      expandedSegmentID = nil
+      namingTurnTarget = nil
+    }
+    .onDisappear {
+      player.stop()
+    }
   }
 
-  // MARK: - Section 1: Today's Overview
+  private var dateSwitcherControl: some View {
+    HStack(spacing: 4) {
+      Button {
+        journal.selectOlderDay()
+      } label: {
+        TablerIcon(glyph: .chevronLeft, size: 13, strokeWidth: 2.0)
+          .foregroundStyle(journal.canSelectOlderDay ? Studio.white : Studio.disabled)
+          .frame(width: 24, height: 28)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .disabled(!journal.canSelectOlderDay)
+      .help(lang.text("前一天", "Previous recorded day"))
 
-  private var todayHeroSection: some View {
+      Menu {
+        if !journal.isViewingToday {
+          Button {
+            journal.selectToday()
+          } label: {
+            Text(lang.text("回到今天 (\(journal.todayDayKey))", "Jump to Today (\(journal.todayDayKey))"))
+          }
+          Divider()
+        }
+        ForEach(journal.availableDayKeys, id: \.self) { day in
+          Button {
+            journal.selectDay(day)
+          } label: {
+            HStack {
+              Text(
+                day == journal.todayDayKey
+                  ? "\(day) · \(lang.text("今天", "Today"))"
+                  : day)
+              if day == journal.selectedDayKey {
+                Image(systemName: "checkmark")
+              }
+            }
+          }
+        }
+      } label: {
+        HStack(spacing: 4) {
+          TablerIcon(glyph: .calendar, size: 13)
+            .foregroundStyle(journal.isViewingToday ? Studio.secondary : Studio.blue)
+          Text(
+            journal.isViewingToday
+              ? "\(journal.selectedDayKey) · \(lang.text("今天", "Today"))"
+              : journal.selectedDayKey
+          )
+          .font(.system(size: 12, weight: .medium, design: .monospaced))
+          .monospacedDigit()
+          .foregroundStyle(Studio.white)
+        }
+      }
+      .menuStyle(.borderlessButton)
+      .fixedSize()
+      .padding(.horizontal, 8)
+      .frame(height: 28)
+
+      Button {
+        journal.selectNewerDay()
+      } label: {
+        TablerIcon(glyph: .chevronRight, size: 13, strokeWidth: 2.0)
+          .foregroundStyle(journal.canSelectNewerDay ? Studio.white : Studio.disabled)
+          .frame(width: 24, height: 28)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .disabled(!journal.canSelectNewerDay)
+      .help(lang.text("后一天", "Next recorded day"))
+    }
+    .padding(.horizontal, 4)
+    .frame(height: 28)
+    .background(
+      Studio.ctrlFill,
+      in: RoundedRectangle(cornerRadius: Studio.Radius.control, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: Studio.Radius.control, style: .continuous)
+        .strokeBorder(
+          journal.isViewingToday ? Studio.ctrlBorder : Studio.accentBorder,
+          lineWidth: 1))
+  }
+
+  // MARK: - Section 2: Selected Day Overview
+
+  private var dayOverviewSection: some View {
     VStack(alignment: .leading, spacing: Studio.sectionHeaderGap) {
       SectionHeading(
-        title: lang.text("今日概览", "Today's Overview"),
+        title: journal.isViewingToday
+          ? lang.text("当日概览", "Day Overview")
+          : lang.text("历史概览", "Archive Overview"),
         trailing: manifest.dayKey,
         monospacedTrailing: true)
 
       GroupedCard {
         VStack(alignment: .leading, spacing: 12) {
-          // Top strip: dedicated capture pill + dedicated transcription pill + 18-bar meter
+          // Top strip: capture/archive status pills + 18-bar meter
           HStack(spacing: 8) {
-            StatusPill(text: captureStatus.text, tone: captureStatus.tone)
-            if let pipe = pipelineStatus {
-              StatusPill(text: pipe.text, tone: pipe.tone, filledDot: pipe.filledDot)
+            if journal.isViewingToday {
+              StatusPill(text: captureStatus.text, tone: captureStatus.tone)
+              if let pipe = pipelineStatus {
+                StatusPill(text: pipe.text, tone: pipe.tone, filledDot: pipe.filledDot)
+              }
+              Spacer()
+              LiveWaveformBars(
+                level: journal.isCapturing ? journal.liveLevel : (model.preview ? 0.72 : 0),
+                active: journal.isCapturing || model.preview)
+            } else {
+              StatusPill(
+                text: lang.text("历史记录", "Archive"),
+                tone: .blue, filledDot: false)
+              if let pipe = pipelineStatus, journal.pipelinePhase != .idle {
+                StatusPill(text: pipe.text, tone: pipe.tone, filledDot: pipe.filledDot)
+              }
+              Spacer()
+              Button(lang.text("回到今天", "Back to Today")) {
+                journal.selectToday()
+              }
+              .buttonStyle(VibeButtonStyle(height: 24))
             }
-            Spacer()
-            LiveWaveformBars(
-              level: journal.isCapturing ? journal.liveLevel : (model.preview ? 0.72 : 0),
-              active: journal.isCapturing || model.preview)
           }
 
         // Middle KPI row (4 inset tiles R=8)
@@ -185,20 +309,20 @@ struct DailyJournalPane: View {
           ) { EmptyView() }
 
           kpiTile(
-            title: lang.text("今日总结", "Summary"),
+            title: lang.text("当日总结", "Summary"),
             value: summaryDisplay.text,
             leadingCheck: summaryDisplay.done,
             accent: summaryDisplay.done
           ) { EmptyView() }
         }
 
-        // Permanent fixed-height (30pt) activity bar: prevents vertical layout shift & flickering
+        // Permanent fixed-height (32pt) activity bar: prevents vertical layout shift & flickering
         steadyStatusStrip
 
         // Bottom actions (single prominent primary CTA + neutral secondary controls, R=8)
         HStack(spacing: 8) {
           Button {
-            journal.openTodayMarkdown()
+            journal.openSelectedMarkdown()
           } label: {
             HStack(spacing: 4) {
               TablerIcon(glyph: .fileText, size: 13)
@@ -208,7 +332,7 @@ struct DailyJournalPane: View {
           .buttonStyle(VibeButtonStyle(prominent: true, height: 28))
 
           Button {
-            journal.openStorageFolder()
+            journal.openSelectedFolder()
           } label: {
             HStack(spacing: 4) {
               TablerIcon(glyph: .folder, size: 13)
@@ -218,7 +342,7 @@ struct DailyJournalPane: View {
           .buttonStyle(VibeButtonStyle(height: 28))
 
           Button {
-            journal.summarizeToday(forceRetranscribe: false)
+            journal.summarizeSelectedDay(forceRetranscribe: false)
           } label: {
             HStack(spacing: 4) {
               TablerIcon(glyph: .wand, size: 13)
@@ -229,7 +353,7 @@ struct DailyJournalPane: View {
           .disabled(journal.isProcessing)
 
           Button {
-            journal.summarizeToday(forceRetranscribe: true)
+            journal.summarizeSelectedDay(forceRetranscribe: true)
           } label: {
             Text(lang.text("重跑转录", "Retranscribe"))
           }
@@ -557,23 +681,24 @@ struct DailyJournalPane: View {
     .animation(reduced ? nil : .easeOut(duration: 0.12), value: highlighted)
   }
 
-  // MARK: - Card 2: Today Timeline (Scrollable Container + Hover Full Text + Click Expand)
+  // MARK: - Section 1: Timeline (Top Primary Surface + Inline Playback + Voiceprint Naming)
 
   private var timelineSection: some View {
     let ordered = manifest.segments
       .filter { !$0.fullText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
       .reversed()
     let items = Array(ordered)
-    let isScrollable = items.count > 4 || expandedSegmentID != nil
+    let isScrollable = items.count > 5 || expandedSegmentID != nil
     let listHeight: CGFloat =
       isScrollable
-      ? 208
+      ? 264
       : CGFloat(items.count) * 44 + CGFloat(max(0, items.count - 1))
 
     return VStack(alignment: .leading, spacing: Studio.sectionHeaderGap) {
       SectionHeading(
-        title: lang.text("今日时间线", "Today's Timeline"),
-        trailing: items.isEmpty ? nil : lang.text("\(items.count) 段", "\(items.count)"))
+        title: lang.text("时间线", "Timeline"),
+        trailing: items.isEmpty ? manifest.dayKey : lang.text("\(items.count) 段", "\(items.count)"),
+        monospacedTrailing: items.isEmpty)
 
       GroupedCard {
         if items.isEmpty {
@@ -581,9 +706,13 @@ struct DailyJournalPane: View {
             TablerIcon(glyph: .waveform, size: 15)
               .foregroundStyle(Studio.tertiary)
             Text(
-              lang.text(
-                "今天还没有转录内容 — 连上发射器说话或导入内录后自动显示",
-                "No transcripts today yet — speak with a transmitter or import internal audio")
+              journal.isViewingToday
+                ? lang.text(
+                  "当日还没有转录内容 — 连上发射器说话或导入内录后自动显示",
+                  "No transcripts yet — speak with a transmitter or import internal audio")
+                : lang.text(
+                  "\(manifest.dayKey) 暂无转录记录",
+                  "No transcripts recorded on \(manifest.dayKey)")
             )
             .font(.system(size: 12.5))
             .foregroundStyle(Studio.secondary)
@@ -604,12 +733,12 @@ struct DailyJournalPane: View {
             .frame(height: listHeight)
             .clipShape(RoundedRectangle(cornerRadius: Studio.Radius.card, style: .continuous))
 
-            if items.count > 4 {
+            if items.count > 5 {
               LinearGradient(
                 colors: [Studio.groupFill.opacity(0), Studio.groupFill.opacity(0.92)],
                 startPoint: .top, endPoint: .bottom
               )
-              .frame(height: 22)
+              .frame(height: 24)
               .allowsHitTesting(false)
               .clipShape(
                 UnevenRoundedRectangle(
@@ -626,51 +755,105 @@ struct DailyJournalPane: View {
   private func timelineRow(_ seg: DailySegment, showsDivider: Bool) -> some View {
     let isHovered = hoveredSegmentID == seg.id
     let isExpanded = expandedSegmentID == seg.id
+    let isPlaying = player.isPlayingSegment(seg.id)
+    let isLoaded = player.isLoadedSegment(seg.id)
+    let canPlay = hasMergedAudioForDay && seg.mergedDuration > 0.05 && !model.preview
     let fullText = segmentFullText(seg)
     let turns = seg.speakerTurns
 
     return VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: 8) {
-        Text(verbatim: Self.timeFormatter.string(from: seg.startDate))
-          .font(.system(size: 12, design: .monospaced))
-          .monospacedDigit()
-          .foregroundStyle(Studio.secondary)
-          .frame(width: 42, alignment: .leading)
+      ZStack(alignment: .bottomLeading) {
+        HStack(spacing: 8) {
+          Button {
+            player.togglePlay(segment: seg, mergedAudioURL: journal.selectedMergedAudioURL)
+          } label: {
+            ZStack {
+              Circle()
+                .fill(isPlaying || isLoaded ? Studio.accentSoft : Studio.inset)
+                .overlay(
+                  Circle().strokeBorder(
+                    isPlaying || isLoaded ? Studio.accentBorder : Studio.insetBorder, lineWidth: 1))
+              TablerIcon(
+                glyph: isPlaying ? .playerPause : .playerPlay,
+                size: 10, strokeWidth: 2.0)
+                .foregroundStyle(
+                  isPlaying || isLoaded
+                    ? Studio.blue
+                    : (canPlay || model.preview ? Studio.secondary : Studio.disabled))
+                .offset(x: isPlaying ? 0 : 0.5)
+            }
+            .frame(width: 24, height: 24)
+            .contentShape(Circle())
+          }
+          .buttonStyle(PressScaleButtonStyle())
+          .disabled(!canPlay)
+          .help(
+            isPlaying
+              ? lang.text("暂停播放", "Pause clip")
+              : lang.text("播放该片段录音", "Play audio clip"))
 
-        InlineTag(
-          text: seg.source.shortTag(lang),
-          tone: seg.source == .live ? .blue : (seg.source == .systemAudio ? .violet : .amber))
+          Text(verbatim: Self.timeFormatter.string(from: seg.startDate))
+            .font(.system(size: 12, design: .monospaced))
+            .monospacedDigit()
+            .foregroundStyle(Studio.secondary)
+            .frame(width: 42, alignment: .leading)
 
-        if seg.hasSpeakers {
-          SpeakerAvatarStack(speakerCount: seg.orderedSpeakers.count, language: lang)
-        }
+          InlineTag(
+            text: seg.source.shortTag(lang),
+            tone: seg.source == .live ? .blue : (seg.source == .systemAudio ? .violet : .amber))
 
-        Text(fullText)
-          .font(.system(size: 12.5))
-          .foregroundStyle(Studio.white)
-          .lineLimit(1)
-          .truncationMode(.tail)
+          if seg.hasSpeakers {
+            SpeakerAvatarStack(
+              speakers: seg.orderedSpeakers,
+              profiles: journal.voiceprintProfiles,
+              language: lang)
+          }
 
-        Spacer(minLength: 8)
+          Text(fullText)
+            .font(.system(size: 12.5))
+            .foregroundStyle(Studio.white)
+            .lineLimit(1)
+            .truncationMode(.tail)
 
-        Text(Self.formatDuration(seg.voicedDuration))
+          Spacer(minLength: 8)
+
+          Text(
+            isLoaded
+              ? "\(Self.formatClock(player.currentTime)) / \(Self.formatClock(player.duration))"
+              : Self.formatDuration(seg.voicedDuration)
+          )
           .font(.system(size: 11, design: .monospaced))
           .monospacedDigit()
-          .foregroundStyle(Studio.tertiary)
-      }
-      .padding(.horizontal, Studio.cardPadding)
-      .frame(height: 44)
-      .contentShape(Rectangle())
-      .onTapGesture {
-        expandedSegmentID = isExpanded ? nil : seg.id
+          .foregroundStyle(isPlaying ? Studio.blue : Studio.tertiary)
+        }
+        .padding(.horizontal, Studio.cardPadding)
+        .frame(height: 44)
+        .contentShape(Rectangle())
+        .onTapGesture {
+          expandedSegmentID = isExpanded ? nil : seg.id
+        }
+
+        if isLoaded && !isExpanded {
+          GeometryReader { geo in
+            Rectangle()
+              .fill(Studio.accent)
+              .frame(width: max(4, geo.size.width * CGFloat(player.progress)), height: 2)
+          }
+          .frame(height: 2)
+          .allowsHitTesting(false)
+        }
       }
 
       if isExpanded {
         VStack(alignment: .leading, spacing: 8) {
+          if isLoaded {
+            expandedPlaybackBar(for: seg)
+          }
+
           if seg.hasSpeakers && !turns.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
               ForEach(turns) { turn in
-                speakerTurnBlock(turn, source: seg.source)
+                speakerTurnBlock(turn, segment: seg)
               }
             }
           } else {
@@ -690,11 +873,12 @@ struct DailyJournalPane: View {
             if seg.hasSpeakers {
               Text(
                 lang.text(
-                  "\(seg.orderedSpeakers.count) 位说话人",
-                  "\(seg.orderedSpeakers.count) \(seg.orderedSpeakers.count == 1 ? "speaker" : "speakers")")
+                  "点击说话人标签可记住音色命名",
+                  "Click a speaker badge to name & learn voice")
               )
               .font(.system(size: 11))
               .foregroundStyle(Studio.tertiary)
+              .lineLimit(1)
             }
             if let detail = seg.sourceDetail {
               Text(verbatim: detail)
@@ -732,7 +916,7 @@ struct DailyJournalPane: View {
         FormDivider()
       }
     }
-    .background(isHovered || isExpanded ? Color.white.opacity(0.04) : Color.clear)
+    .background(isHovered || isExpanded || isPlaying ? Color.white.opacity(0.04) : Color.clear)
     .onHover { inside in
       if inside {
         hoveredSegmentID = seg.id
@@ -742,9 +926,64 @@ struct DailyJournalPane: View {
     }
   }
 
-  private func speakerTurnBlock(_ turn: SpeakerTurn, source: RecordingSource) -> some View {
+  private func expandedPlaybackBar(for seg: DailySegment) -> some View {
+    HStack(spacing: 8) {
+      Text(verbatim: Self.formatClock(player.currentTime))
+        .font(.system(size: 10.5, design: .monospaced))
+        .monospacedDigit()
+        .foregroundStyle(Studio.blue)
+      GeometryReader { geo in
+        ZStack(alignment: .leading) {
+          Capsule().fill(Color(white: 0.22))
+          Capsule()
+            .fill(Studio.accent)
+            .frame(width: max(4, geo.size.width * CGFloat(player.progress)))
+        }
+        .frame(height: 4)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .gesture(
+          DragGesture(minimumDistance: 0)
+            .onChanged { value in
+              let frac = max(0, min(1, value.location.x / max(1, geo.size.width)))
+              player.seek(toFraction: frac)
+            })
+      }
+      .frame(height: 16)
+      Text(verbatim: Self.formatClock(player.duration))
+        .font(.system(size: 10.5, design: .monospaced))
+        .monospacedDigit()
+        .foregroundStyle(Studio.tertiary)
+    }
+    .padding(.horizontal, 12)
+    .padding(.vertical, 4)
+    .background(
+      Studio.inset,
+      in: RoundedRectangle(cornerRadius: Studio.Radius.tile, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: Studio.Radius.tile, style: .continuous)
+        .strokeBorder(Studio.accentBorder.opacity(0.75), lineWidth: 1))
+  }
+
+  private func speakerTurnBlock(_ turn: SpeakerTurn, segment seg: DailySegment) -> some View {
     let idx = turn.speakerOrderIndex ?? 0
-    let palette = SpeakerPalette.forIndex(idx)
+    let cIdx = SpeakerIdentity.colorIndex(
+      for: turn.rawSpeaker, fallbackIndex: idx, profiles: journal.voiceprintProfiles)
+    let palette = SpeakerPalette.forIndex(cIdx)
+    let target: SpeakerNamingTarget? = turn.rawSpeaker.map {
+      SpeakerNamingTarget(
+        segmentID: seg.id, rawSpeaker: $0, orderIndex: idx, source: seg.source)
+    }
+    let popoverBinding = Binding<Bool>(
+      get: { target != nil && namingTurnTarget == target },
+      set: { open in
+        if open {
+          namingTurnTarget = target
+        } else if namingTurnTarget == target {
+          namingTurnTarget = nil
+        }
+      })
+
     return HStack(alignment: .top, spacing: 8) {
       Capsule()
         .fill(turn.speakerOrderIndex != nil ? palette.foreground.opacity(0.85) : Studio.rule)
@@ -753,8 +992,31 @@ struct DailyJournalPane: View {
 
       VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 8) {
-          if let spkIdx = turn.speakerOrderIndex {
-            SpeakerPill(orderIndex: spkIdx, source: source, language: lang)
+          if let spkIdx = turn.speakerOrderIndex, let rawSpk = turn.rawSpeaker {
+            Button {
+              namingTurnTarget = target
+            } label: {
+              SpeakerPill(
+                rawSpeaker: rawSpk,
+                orderIndex: spkIdx,
+                source: seg.source,
+                profiles: journal.voiceprintProfiles,
+                language: lang,
+                interactive: true)
+            }
+            .buttonStyle(.plain)
+            .help(lang.text("点击设置说话人名字并记住音色", "Click to name speaker & remember voiceprint"))
+            .popover(isPresented: popoverBinding, arrowEdge: .top) {
+              SpeakerNamingPopover(
+                currentLabel: SpeakerIdentity.customName(for: rawSpk) ?? "",
+                profiles: journal.voiceprintProfiles,
+                language: lang,
+                onCommit: { newName in
+                  journal.assignSpeakerName(
+                    newName, toRawSpeaker: rawSpk, inSegment: seg.id, dayKey: manifest.dayKey)
+                  namingTurnTarget = nil
+                })
+            }
           }
           Text(verbatim: Self.fullTimeFormatter.string(from: turn.startDate))
             .font(.system(size: 10.5, design: .monospaced))
@@ -893,6 +1155,107 @@ struct DailyJournalPane: View {
     if h > 0 { return "\(h)h \(m)m" }
     if m > 0 { return "\(m)m \(s)s" }
     return "\(s)s"
+  }
+
+  private static func formatClock(_ seconds: Double) -> String {
+    let total = max(0, Int(seconds.rounded(.down)))
+    let m = total / 60
+    let s = total % 60
+    return String(format: "%d:%02d", m, s)
+  }
+}
+
+/// Compact popover anchored to any timeline `SpeakerPill` for naming a speaker and automatically
+/// enrolling/reinforcing their WeSpeaker voiceprint profile.
+private struct SpeakerNamingPopover: View {
+  let currentLabel: String
+  let profiles: [VoiceprintProfile]
+  let language: AppLanguage
+  let onCommit: (String) -> Void
+
+  @State private var nameInput: String
+
+  init(
+    currentLabel: String,
+    profiles: [VoiceprintProfile],
+    language: AppLanguage,
+    onCommit: @escaping (String) -> Void
+  ) {
+    self.currentLabel = currentLabel
+    self.profiles = profiles
+    self.language = language
+    self.onCommit = onCommit
+    _nameInput = State(initialValue: currentLabel)
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text(language.text("设置说话人并记住音色", "Name Speaker & Save Voiceprint"))
+        .font(.system(size: 12.5, weight: .semibold))
+        .foregroundStyle(Studio.white)
+
+      HStack(spacing: 8) {
+        SingleLineTextField(
+          placeholder: language.text("输入名字，如 我 / 张三", "Name, e.g. Me / Alex"),
+          text: $nameInput,
+          width: 168,
+          onSubmit: submit)
+        Button(language.text("保存", "Save"), action: submit)
+          .buttonStyle(VibeButtonStyle(prominent: true, height: 28))
+          .disabled(nameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+      }
+
+      if !profiles.isEmpty {
+        VStack(alignment: .leading, spacing: 8) {
+          Text(language.text("或选择已有声纹", "Or match existing voiceprint"))
+            .font(.system(size: 11))
+            .foregroundStyle(Studio.tertiary)
+          ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+              ForEach(profiles) { profile in
+                let p = SpeakerPalette.forIndex(profile.colorIndex)
+                Button {
+                  onCommit(profile.name)
+                } label: {
+                  HStack(spacing: 4) {
+                    Circle()
+                      .fill(p.foreground)
+                      .frame(width: 6, height: 6)
+                    Text(profile.name)
+                      .font(.system(size: 11.5, weight: .medium))
+                      .foregroundStyle(p.foreground)
+                      .lineLimit(1)
+                  }
+                  .padding(.horizontal, 8)
+                  .frame(height: 24)
+                  .background(p.background, in: Capsule())
+                  .overlay(Capsule().strokeBorder(p.border, lineWidth: 1))
+                }
+                .buttonStyle(PressScaleButtonStyle())
+              }
+            }
+          }
+        }
+      }
+
+      Text(
+        language.text(
+          "保存后会记住该说话人音色，后续录音自动复用此名称",
+          "Saves this voiceprint so future recordings reuse this name automatically")
+      )
+      .font(.system(size: 11))
+      .foregroundStyle(Studio.tertiary)
+      .fixedSize(horizontal: false, vertical: true)
+    }
+    .padding(16)
+    .frame(width: 268)
+    .background(Studio.groupFill)
+  }
+
+  private func submit() {
+    let clean = VoiceprintStore.cleanName(nameInput)
+    guard !clean.isEmpty else { return }
+    onCommit(clean)
   }
 }
 

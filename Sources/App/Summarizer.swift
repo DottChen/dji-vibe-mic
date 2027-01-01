@@ -266,7 +266,7 @@ nonisolated enum DailySummarizer {
       for item in seg.transcript ?? [] {
         if let spkIdx = seg.speakerIndex(for: item.speaker) {
           let label = SpeakerIdentity.displayLabel(
-            orderIndex: spkIdx, source: seg.source, language: language)
+            rawSpeaker: item.speaker, orderIndex: spkIdx, source: seg.source, language: language)
           lines.append("- \(timeFmt.string(from: item.wallClock)) [\(label)] \(item.text)")
         } else {
           lines.append("- \(timeFmt.string(from: item.wallClock)) \(item.text)")

@@ -640,7 +640,7 @@ nonisolated struct DailyConfig: Codable, Equatable, Sendable {
 
 nonisolated enum SpeakerIdentity {
   /// Normalizes heterogeneous cloud ASR speaker IDs (`"speaker_0"`, `"spk_1"`, `"A"`, `"1"`, `"说话人 2"`)
-  /// into a stable trimmed key so within a segment every voice maps cleanly to `说话人 1 / 2 / 3...`.
+  /// into a stable trimmed key. Custom human names (e.g. `"Dott"`, `"张三"`, `"我"`) pass through intact.
   static func normalize(_ raw: String?) -> String? {
     guard let raw else { return nil }
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -648,10 +648,40 @@ nonisolated enum SpeakerIdentity {
     return trimmed
   }
 
-  /// Localized full speaker name for 0-based order index (`0 -> 说话人 1 / 对方 1`).
+  /// Returns the real speaker name when `raw` is a user-assigned or voiceprint-matched name,
+  /// or `nil` when `raw` is a generic diarizer cluster ID (`spk_1`, `speaker_0`, `A`, `1`, ...).
+  static func customName(for raw: String?) -> String? {
+    guard let key = normalize(raw) else { return nil }
+    let lower = key.lowercased()
+    if lower.range(
+      of: #"^(?:spk|speaker|remote|ch|channel|person|voice)[_\-\s]*\d+$"#,
+      options: .regularExpression) != nil
+    {
+      return nil
+    }
+    if lower.range(of: #"^(?:说话人|对方)\s*\d+$"#, options: .regularExpression) != nil {
+      return nil
+    }
+    if key.range(of: #"^\d+$"#, options: .regularExpression) != nil {
+      return nil
+    }
+    if key.count == 1, let ch = key.first, ch.isASCII && ch.isUppercase {
+      return nil
+    }
+    return key
+  }
+
+  /// Localized speaker label: uses the speaker's recognized/custom name when available,
+  /// otherwise falls back to 1-based positional labels (`说话人 1` / `对方 1`).
   static func displayLabel(
-    orderIndex: Int, source: RecordingSource = .live, language: AppLanguage
+    rawSpeaker: String? = nil,
+    orderIndex: Int,
+    source: RecordingSource = .live,
+    language: AppLanguage
   ) -> String {
+    if let named = customName(for: rawSpeaker) {
+      return named
+    }
     let number = max(1, orderIndex + 1)
     if source == .systemAudio {
       return language.text("对方 \(number)", "Remote \(number)")
@@ -659,14 +689,40 @@ nonisolated enum SpeakerIdentity {
     return language.text("说话人 \(number)", "Speaker \(number)")
   }
 
-  /// Compact single-character avatar token (`"1"`, `"2"`, `"3"...`) for timeline avatar dots.
-  static func shortGlyph(orderIndex: Int) -> String {
-    "\(max(1, orderIndex + 1))"
+  /// Compact single-character avatar token (`"张"` / `"D"` for named speakers, `"1"` / `"2"` otherwise).
+  static func shortGlyph(rawSpeaker: String? = nil, orderIndex: Int) -> String {
+    if let named = customName(for: rawSpeaker), let first = named.first {
+      return String(first).uppercased()
+    }
+    return "\(max(1, orderIndex + 1))"
+  }
+
+  /// Stable palette color index: matches saved voiceprint profile color when available so a named
+  /// person keeps the exact same pill color across segments and days.
+  static func colorIndex(
+    for rawSpeaker: String?,
+    fallbackIndex: Int,
+    profiles: [VoiceprintProfile] = []
+  ) -> Int {
+    if let named = customName(for: rawSpeaker) {
+      if let profile = profiles.first(where: {
+        $0.name.caseInsensitiveCompare(named) == .orderedSame
+      }) {
+        return profile.colorIndex
+      }
+      var hash = 5381
+      for scalar in named.lowercased().unicodeScalars {
+        hash = ((hash &<< 5) &+ hash) &+ Int(scalar.value)
+      }
+      return abs(hash) % 6
+    }
+    return fallbackIndex
   }
 }
 
 nonisolated struct SpeakerTurn: Equatable, Sendable, Identifiable {
   let id: String
+  let rawSpeaker: String?
   let speakerOrderIndex: Int?
   let startDate: Date
   let text: String
@@ -708,6 +764,58 @@ nonisolated struct DailySegment: Codable, Equatable, Sendable, Identifiable {
   var mergedDuration: Double
   var transcript: [TranscriptLine]?
   var transcriptError: String?
+  /// Optional 256-dim WeSpeaker voiceprint centroid per speaker key in this segment, enabling
+  /// instant voiceprint enrollment when the user names a speaker directly on the timeline.
+  var speakerEmbeddings: [String: [Float]]?
+
+  enum CodingKeys: String, CodingKey {
+    case id, source, sourceDetail, startDate, endDate, rawDuration, voicedDuration
+    case mergedOffset, mergedDuration, transcript, transcriptError, speakerEmbeddings
+  }
+
+  init(
+    id: String,
+    source: RecordingSource,
+    sourceDetail: String?,
+    startDate: Date,
+    endDate: Date,
+    rawDuration: Double,
+    voicedDuration: Double,
+    mergedOffset: Double,
+    mergedDuration: Double,
+    transcript: [TranscriptLine]?,
+    transcriptError: String?,
+    speakerEmbeddings: [String: [Float]]? = nil
+  ) {
+    self.id = id
+    self.source = source
+    self.sourceDetail = sourceDetail
+    self.startDate = startDate
+    self.endDate = endDate
+    self.rawDuration = rawDuration
+    self.voicedDuration = voicedDuration
+    self.mergedOffset = mergedOffset
+    self.mergedDuration = mergedDuration
+    self.transcript = transcript
+    self.transcriptError = transcriptError
+    self.speakerEmbeddings = speakerEmbeddings
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    source = try c.decode(RecordingSource.self, forKey: .source)
+    sourceDetail = try? c.decodeIfPresent(String.self, forKey: .sourceDetail)
+    startDate = try c.decode(Date.self, forKey: .startDate)
+    endDate = try c.decode(Date.self, forKey: .endDate)
+    rawDuration = try c.decode(Double.self, forKey: .rawDuration)
+    voicedDuration = try c.decode(Double.self, forKey: .voicedDuration)
+    mergedOffset = try c.decode(Double.self, forKey: .mergedOffset)
+    mergedDuration = try c.decode(Double.self, forKey: .mergedDuration)
+    transcript = try? c.decodeIfPresent([TranscriptLine].self, forKey: .transcript)
+    transcriptError = try? c.decodeIfPresent(String.self, forKey: .transcriptError)
+    speakerEmbeddings = try? c.decodeIfPresent([String: [Float]].self, forKey: .speakerEmbeddings)
+  }
 
   var isTranscribed: Bool { transcript != nil }
 
@@ -729,6 +837,9 @@ nonisolated struct DailySegment: Codable, Equatable, Sendable, Identifiable {
 
   var hasSpeakers: Bool { !orderedSpeakers.isEmpty }
   var hasMultipleSpeakers: Bool { orderedSpeakers.count >= 2 }
+  var hasGenericSpeakers: Bool {
+    orderedSpeakers.contains { SpeakerIdentity.customName(for: $0) == nil }
+  }
 
   func speakerIndex(for raw: String?) -> Int? {
     guard let spk = SpeakerIdentity.normalize(raw) else { return nil }
@@ -744,17 +855,18 @@ nonisolated struct DailySegment: Codable, Equatable, Sendable, Identifiable {
     let speakers = orderedSpeakers
     var turns: [SpeakerTurn] = []
     for (idx, line) in lines.enumerated() {
-      let spkIdx = SpeakerIdentity.normalize(line.speaker).flatMap { speakers.firstIndex(of: $0) }
+      let normSpeaker = SpeakerIdentity.normalize(line.speaker)
+      let spkIdx = normSpeaker.flatMap { speakers.firstIndex(of: $0) }
       let piece = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
-      if let last = turns.last, last.speakerOrderIndex == spkIdx {
+      if let last = turns.last, last.speakerOrderIndex == spkIdx, last.rawSpeaker == normSpeaker {
         let joined = last.text + (Self.needsSpace(between: last.text, and: piece) ? " " : "") + piece
         turns[turns.count - 1] = SpeakerTurn(
-          id: last.id, speakerOrderIndex: last.speakerOrderIndex,
+          id: last.id, rawSpeaker: last.rawSpeaker, speakerOrderIndex: last.speakerOrderIndex,
           startDate: last.startDate, text: joined)
       } else {
         turns.append(
           SpeakerTurn(
-            id: "\(id)-turn-\(idx)", speakerOrderIndex: spkIdx,
+            id: "\(id)-turn-\(idx)", rawSpeaker: normSpeaker, speakerOrderIndex: spkIdx,
             startDate: line.wallClock, text: piece))
       }
     }
@@ -767,7 +879,7 @@ nonisolated struct DailySegment: Codable, Equatable, Sendable, Identifiable {
     return turns.map { turn in
       if let idx = turn.speakerOrderIndex {
         let name = SpeakerIdentity.displayLabel(
-          orderIndex: idx, source: source, language: language)
+          rawSpeaker: turn.rawSpeaker, orderIndex: idx, source: source, language: language)
         let sep = language == .chinese ? "：" : ": "
         return "\(name)\(sep)\(turn.text)"
       }
@@ -919,6 +1031,28 @@ nonisolated enum DailyStorage {
 
   static func dayKey(for date: Date) -> String {
     makeDayFormatter().string(from: date)
+  }
+
+  /// Lists all recorded `YYYY-MM-DD` day keys in `root` sorted newest-first, always including `alwaysInclude`.
+  static func listAvailableDayKeys(root: URL, alwaysInclude: String) -> [String] {
+    var keys: Set<String> = [alwaysInclude]
+    let fm = FileManager.default
+    if let items = try? fm.contentsOfDirectory(
+      at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
+    {
+      for url in items {
+        let name = url.lastPathComponent
+        guard name.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil else {
+          continue
+        }
+        let hasManifest = fm.fileExists(atPath: manifestURL(root: root, dayKey: name).path)
+        let hasMD = fm.fileExists(atPath: markdownURL(root: root, dayKey: name).path)
+        if hasManifest || hasMD {
+          keys.insert(name)
+        }
+      }
+    }
+    return keys.sorted(by: >)
   }
 
   static func dayDirectory(root: URL, dayKey: String) -> URL {

@@ -31,6 +31,8 @@ enum TablerGlyph: String, CaseIterable {
   case check
   case keyboard
   case headphones
+  case calendar
+  case trash
 }
 
 struct TablerIcon: View {
@@ -380,6 +382,38 @@ private struct TablerStrokeShape: Shape {
         center: pt(12, 12), radius: 8 * sx, startAngle: .degrees(180), endAngle: .degrees(0),
         clockwise: false)
       p.addLine(to: pt(20, 15))
+
+    case .calendar:
+      // Tabler: calendar
+      let cr = 2.0 * sx
+      p.addRoundedRect(in: rRect(4, 5, 16, 16, 2), cornerSize: CGSize(width: cr, height: cr))
+      p.move(to: pt(16, 3))
+      p.addLine(to: pt(16, 7))
+      p.move(to: pt(8, 3))
+      p.addLine(to: pt(8, 7))
+      p.move(to: pt(4, 11))
+      p.addLine(to: pt(20, 11))
+
+    case .trash:
+      // Tabler: trash
+      p.move(to: pt(4, 7))
+      p.addLine(to: pt(20, 7))
+      p.move(to: pt(10, 11))
+      p.addLine(to: pt(10, 17))
+      p.move(to: pt(14, 11))
+      p.addLine(to: pt(14, 17))
+      p.move(to: pt(5, 7))
+      p.addLine(to: pt(6, 19))
+      p.addQuadCurve(to: pt(8, 21), control: pt(6.1, 21))
+      p.addLine(to: pt(16, 21))
+      p.addQuadCurve(to: pt(18, 19), control: pt(17.9, 21))
+      p.addLine(to: pt(19, 7))
+      p.move(to: pt(9, 7))
+      p.addLine(to: pt(9, 4))
+      p.addQuadCurve(to: pt(10, 3), control: pt(9, 3))
+      p.addLine(to: pt(14, 3))
+      p.addQuadCurve(to: pt(15, 4), control: pt(15, 3))
+      p.addLine(to: pt(15, 7))
     }
     return p
   }

@@ -543,6 +543,9 @@ private struct AIPane: View {
   @State private var geminiKey = ""
   @State private var doubaoKey = ""
   @State private var keyStates: [SecretAccount: KeyVerifyState] = [:]
+  @State private var newVoiceprintName = ""
+  @State private var renamingProfileID: String?
+  @State private var renameDraft = ""
 
   private var lang: AppLanguage { model.language }
   private var cfg: DailyConfig { journal.config }
@@ -554,6 +557,7 @@ private struct AIPane: View {
       ScrollView {
         VStack(alignment: .leading, spacing: Studio.sectionGap) {
           transcriptionSection
+          voiceprintSection
           summarySection
           apiKeysSection
         }
@@ -564,6 +568,12 @@ private struct AIPane: View {
     .onAppear {
       loadSecrets()
       model.refreshCLIStatus()
+      journal.refreshVoiceprintProfiles()
+    }
+    .onDisappear {
+      if journal.isRecordingVoiceprint {
+        journal.cancelVoiceprintRecording()
+      }
     }
   }
 
@@ -687,6 +697,195 @@ private struct AIPane: View {
         }
       }
     }
+  }
+
+  private var voiceprintSection: some View {
+    let profiles = journal.voiceprintProfiles
+    return VStack(alignment: .leading, spacing: Studio.sectionHeaderGap) {
+      SectionHeading(
+        title: lang.text("说话人声纹", "Speaker Voiceprints"),
+        trailing: lang.text(
+          "点击时间线说话人标签也可自动记住音色",
+          "Click any timeline speaker badge to learn their voice"))
+
+      GroupedCard {
+        if !profiles.isEmpty {
+          ForEach(Array(profiles.enumerated()), id: \.element.id) { _, profile in
+            voiceprintRow(profile)
+            FormDivider()
+          }
+        }
+
+        // Bottom enrollment row: type name + record 5s sample
+        VStack(alignment: .leading, spacing: 8) {
+          HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
+              Text(lang.text("录入新声纹", "Enroll Voiceprint"))
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Studio.white)
+                .lineLimit(1)
+              Text(
+                lang.text(
+                  "按音色记住说话人，后续录音自动复用此名称",
+                  "Automatically reuse this name whenever the voice is heard again")
+              )
+              .font(.system(size: 11))
+              .foregroundStyle(Studio.tertiary)
+              .lineLimit(1)
+              .truncationMode(.tail)
+            }
+
+            Spacer(minLength: 8)
+
+            SingleLineTextField(
+              placeholder: lang.text("输入姓名，如 我 / 张三", "Name, e.g. Me / Alex"),
+              text: $newVoiceprintName,
+              width: 164,
+              onSubmit: {
+                guard !journal.isRecordingVoiceprint && !journal.isProcessingVoiceprint else { return }
+                let target = newVoiceprintName
+                journal.enrollVoiceprintFromMic(name: target)
+              })
+              .disabled(journal.isRecordingVoiceprint || journal.isProcessingVoiceprint)
+
+            if journal.isRecordingVoiceprint {
+              Button(lang.text("取消", "Cancel")) {
+                journal.cancelVoiceprintRecording()
+              }
+              .buttonStyle(VibeButtonStyle(height: 28))
+            } else if journal.isProcessingVoiceprint {
+              HStack(spacing: 8) {
+                ProgressView()
+                  .controlSize(.mini)
+                  .scaleEffect(0.8)
+                Text(lang.text("提取中…", "Saving…"))
+                  .font(.system(size: 11.5))
+                  .foregroundStyle(Studio.blue)
+              }
+              .padding(.horizontal, 8)
+            } else {
+              Button {
+                let target = newVoiceprintName
+                journal.enrollVoiceprintFromMic(name: target)
+              } label: {
+                HStack(spacing: 4) {
+                  TablerIcon(glyph: .microphone, size: 12.5)
+                  Text(lang.text("录 5 秒", "Record 5s"))
+                }
+              }
+              .buttonStyle(
+                VibeButtonStyle(
+                  prominent: !newVoiceprintName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  height: 28))
+              .disabled(newVoiceprintName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+          }
+
+          if journal.isRecordingVoiceprint {
+            HStack(spacing: 8) {
+              GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                  Capsule().fill(Studio.inset)
+                  Capsule()
+                    .fill(Studio.accent)
+                    .frame(
+                      width: max(8, geo.size.width * CGFloat(journal.voiceprintRecordProgress)))
+                }
+              }
+              .frame(height: 4)
+              Text(
+                lang.text(
+                  "请自然说话… \(max(1, Int(ceil((1 - journal.voiceprintRecordProgress) * 5))))s",
+                  "Speak normally… \(max(1, Int(ceil((1 - journal.voiceprintRecordProgress) * 5))))s")
+              )
+              .font(.system(size: 11, design: .monospaced))
+              .monospacedDigit()
+              .foregroundStyle(Studio.blue)
+            }
+          } else if let err = journal.voiceprintError, !err.isEmpty {
+            Text(err)
+              .font(.system(size: 11))
+              .foregroundStyle(Studio.amberText)
+              .lineLimit(2)
+          }
+        }
+        .padding(.horizontal, Studio.cardPadding)
+        .padding(.vertical, 12)
+      }
+    }
+    .onChange(of: journal.voiceprintProfiles.count) {
+      if !journal.isRecordingVoiceprint && !journal.isProcessingVoiceprint {
+        newVoiceprintName = ""
+      }
+    }
+  }
+
+  private func voiceprintRow(_ profile: VoiceprintProfile) -> some View {
+    let palette = SpeakerPalette.forIndex(profile.colorIndex)
+    let isEditing = renamingProfileID == profile.id
+
+    return HStack(spacing: 8) {
+      Circle()
+        .fill(palette.foreground)
+        .frame(width: 8, height: 8)
+
+      if isEditing {
+        SingleLineTextField(
+          placeholder: lang.text("说话人名称", "Speaker name"),
+          text: $renameDraft,
+          width: 164,
+          onSubmit: {
+            journal.renameVoiceprintProfile(id: profile.id, newName: renameDraft)
+            renamingProfileID = nil
+          })
+      } else {
+        Text(profile.name)
+          .font(.system(size: 13, weight: .medium))
+          .foregroundStyle(Studio.white)
+          .lineLimit(1)
+        Text(
+          lang.text(
+            "\(profile.sampleCount) 段样本",
+            "\(profile.sampleCount) \(profile.sampleCount == 1 ? "sample" : "samples")")
+        )
+        .font(.system(size: 11))
+        .monospacedDigit()
+        .foregroundStyle(Studio.tertiary)
+      }
+
+      Spacer(minLength: 8)
+
+      if isEditing {
+        Button(lang.text("保存", "Save")) {
+          journal.renameVoiceprintProfile(id: profile.id, newName: renameDraft)
+          renamingProfileID = nil
+        }
+        .buttonStyle(VibeButtonStyle(prominent: true, height: 24))
+        Button(lang.text("取消", "Cancel")) {
+          renamingProfileID = nil
+        }
+        .buttonStyle(VibeButtonStyle(height: 24))
+      } else {
+        Button(lang.text("改名", "Rename")) {
+          renameDraft = profile.name
+          renamingProfileID = profile.id
+        }
+        .buttonStyle(VibeButtonStyle(height: 24))
+
+        Button {
+          journal.deleteVoiceprintProfile(id: profile.id)
+        } label: {
+          TablerIcon(glyph: .trash, size: 13)
+            .foregroundStyle(Studio.tertiary)
+            .frame(width: 24, height: 24)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(lang.text("删除此说话人声纹", "Delete voiceprint"))
+      }
+    }
+    .padding(.horizontal, Studio.cardPadding)
+    .frame(height: Studio.rowHeightSingle)
   }
 
   private var summarySection: some View {

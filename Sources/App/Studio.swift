@@ -516,22 +516,123 @@ struct SpeakerPalette {
   }
 }
 
+/// Native AppKit single-line text input (supports full macOS ⌘V/⌘C/⌘X/⌘A/Return cleanly inside
+/// ScrollViews and popovers without SwiftUI field-editor glitches).
+struct SingleLineTextField: View {
+  let placeholder: String
+  @Binding var text: String
+  var width: CGFloat? = nil
+  let onSubmit: () -> Void
+
+  @State private var focused = false
+
+  var body: some View {
+    AppKitPlainTextField(
+      placeholder: placeholder,
+      text: $text,
+      onFocusChange: { focused = $0 },
+      onSubmit: onSubmit
+    )
+    .frame(maxWidth: .infinity)
+    .frame(height: 16)
+    .padding(.horizontal, 8)
+    .frame(width: width, height: 28)
+    .background(
+      Studio.inset,
+      in: RoundedRectangle(cornerRadius: Studio.Radius.control, style: .continuous))
+    .overlay(
+      RoundedRectangle(cornerRadius: Studio.Radius.control, style: .continuous)
+        .strokeBorder(focused ? Studio.accentBorder : Studio.insetBorder, lineWidth: 1))
+  }
+}
+
+private struct AppKitPlainTextField: NSViewRepresentable {
+  let placeholder: String
+  @Binding var text: String
+  let onFocusChange: (Bool) -> Void
+  let onSubmit: () -> Void
+
+  func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+  func makeNSView(context: Context) -> NSTextField {
+    let field = NSTextField()
+    field.delegate = context.coordinator
+    field.isBordered = false
+    field.isBezeled = false
+    field.drawsBackground = false
+    field.focusRingType = .none
+    field.font = NSFont.systemFont(ofSize: 12.5, weight: .regular)
+    field.textColor = NSColor(srgbRed: 0.949, green: 0.953, blue: 0.961, alpha: 1)
+    field.usesSingleLineMode = true
+    field.maximumNumberOfLines = 1
+    field.cell?.isScrollable = true
+    field.cell?.wraps = false
+    field.lineBreakMode = .byTruncatingTail
+    field.stringValue = text
+    field.placeholderAttributedString = NSAttributedString(
+      string: placeholder,
+      attributes: [
+        .font: NSFont.systemFont(ofSize: 12, weight: .regular),
+        .foregroundColor: NSColor(srgbRed: 0.416, green: 0.431, blue: 0.478, alpha: 1),
+      ])
+    return field
+  }
+
+  func updateNSView(_ field: NSTextField, context: Context) {
+    context.coordinator.parent = self
+    if field.currentEditor() == nil && field.stringValue != text {
+      field.stringValue = text
+    } else if text.isEmpty && !field.stringValue.isEmpty {
+      field.stringValue = ""
+    }
+  }
+
+  final class Coordinator: NSObject, NSTextFieldDelegate {
+    var parent: AppKitPlainTextField
+    init(_ parent: AppKitPlainTextField) { self.parent = parent }
+
+    func controlTextDidBeginEditing(_ obj: Notification) { parent.onFocusChange(true) }
+
+    func controlTextDidChange(_ obj: Notification) {
+      guard let field = obj.object as? NSTextField else { return }
+      if parent.text != field.stringValue { parent.text = field.stringValue }
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) { parent.onFocusChange(false) }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector)
+      -> Bool
+    {
+      if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+        control.window?.makeFirstResponder(nil)
+        parent.onSubmit()
+        return true
+      }
+      return false
+    }
+  }
+}
+
 /// Overlapping circular speaker avatar tokens for compact collapsed timeline rows.
 struct SpeakerAvatarStack: View {
-  let speakerCount: Int
+  let speakers: [String]
+  var profiles: [VoiceprintProfile] = []
   let language: AppLanguage
 
   var body: some View {
+    let speakerCount = speakers.count
     let shown = min(3, max(0, speakerCount))
     if shown > 0 {
       HStack(spacing: -4) {
         ForEach(0..<shown, id: \.self) { idx in
-          let p = SpeakerPalette.forIndex(idx)
-          Text(SpeakerIdentity.shortGlyph(orderIndex: idx))
+          let raw = speakers[idx]
+          let cIdx = SpeakerIdentity.colorIndex(for: raw, fallbackIndex: idx, profiles: profiles)
+          let p = SpeakerPalette.forIndex(cIdx)
+          Text(SpeakerIdentity.shortGlyph(rawSpeaker: raw, orderIndex: idx))
             .font(.system(size: 9.5, weight: .semibold, design: .rounded))
             .monospacedDigit()
             .foregroundStyle(p.foreground)
-            .frame(width: 17, height: 17)
+            .frame(width: 18, height: 18)
             .background(p.background, in: Circle())
             .overlay(Circle().strokeBorder(p.border, lineWidth: 1))
             .overlay(Circle().stroke(Studio.groupFill, lineWidth: 1.4))
@@ -541,7 +642,7 @@ struct SpeakerAvatarStack: View {
           Text("+\(speakerCount - shown)")
             .font(.system(size: 8.5, weight: .semibold, design: .rounded))
             .foregroundStyle(Studio.secondary)
-            .frame(width: 17, height: 17)
+            .frame(width: 18, height: 18)
             .background(Studio.ctrlFill, in: Circle())
             .overlay(Circle().strokeBorder(Studio.ctrlBorder, lineWidth: 1))
             .overlay(Circle().stroke(Studio.groupFill, lineWidth: 1.4))
@@ -554,17 +655,26 @@ struct SpeakerAvatarStack: View {
 
 /// Refined tinted capsule identifying a speaker turn inside an expanded dialogue transcript.
 struct SpeakerPill: View {
+  var rawSpeaker: String? = nil
   let orderIndex: Int
   var source: RecordingSource = .live
+  var profiles: [VoiceprintProfile] = []
   let language: AppLanguage
+  var interactive = false
+
+  @State private var hovered = false
 
   var body: some View {
-    let p = SpeakerPalette.forIndex(orderIndex)
+    let cIdx = SpeakerIdentity.colorIndex(
+      for: rawSpeaker, fallbackIndex: orderIndex, profiles: profiles)
+    let p = SpeakerPalette.forIndex(cIdx)
+    let label = SpeakerIdentity.displayLabel(
+      rawSpeaker: rawSpeaker, orderIndex: orderIndex, source: source, language: language)
     HStack(spacing: 4) {
       Circle()
         .fill(p.foreground)
         .frame(width: 5.5, height: 5.5)
-      Text(SpeakerIdentity.displayLabel(orderIndex: orderIndex, source: source, language: language))
+      Text(label)
         .font(.system(size: 10.5, weight: .semibold))
         .foregroundStyle(p.foreground)
         .lineLimit(1)
@@ -573,7 +683,14 @@ struct SpeakerPill: View {
     .padding(.horizontal, 8)
     .frame(height: 20)
     .background(p.background, in: Capsule())
-    .overlay(Capsule().strokeBorder(p.border, lineWidth: 1))
+    .overlay(
+      Capsule().strokeBorder(
+        interactive && hovered ? p.foreground.opacity(0.75) : p.border,
+        lineWidth: 1))
+    .onHover { inside in
+      guard interactive else { return }
+      hovered = inside
+    }
   }
 }
 
