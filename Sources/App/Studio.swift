@@ -6,21 +6,25 @@ enum Studio {
   static let sidebarWidth: CGFloat = 212
   static let contentPadding: CGFloat = 28
   static let headerHeight: CGFloat = 56
+  static let paneVerticalPadding: CGFloat = 20
+  static let sectionGap: CGFloat = 20
+  static let sectionHeaderGap: CGFloat = 8
+  static let cardPadding: CGFloat = 16
+  static let rowHeightSingle: CGFloat = 44
+  static let rowHeightSubtitle: CGFloat = 56
 
-  /// Concentric border-radius tokens strictly obeying R_outer = R_inner + padding.
+  /// Concentric border-radius tokens on a strict 4pt grid (R_outer = R_inner + padding).
   enum Radius {
     static let window: CGFloat = 20
-    static let card: CGFloat = 14
+    static let card: CGFloat = 12
     static let footer: CGFloat = 12
-    static let menu: CGFloat = 11
-    static let nav: CGFloat = 10
+    static let menu: CGFloat = 12
+    static let nav: CGFloat = 8
     static let tile: CGFloat = 8
-    static let control: CGFloat = 6
-    static let icon: CGFloat = 5
+    static let control: CGFloat = 8
+    static let icon: CGFloat = 4
     static let segThumb: CGFloat = 4
-    static let chevron: CGFloat = 3.5
-    static let battery: CGFloat = 3
-    static let bar: CGFloat = 1
+    static let battery: CGFloat = 4
   }
 
   // Cool-tinted macOS dark-mode semantic tokens (quiet solid borders, desaturated accents)
@@ -187,9 +191,9 @@ struct SecretKeyField: View {
         .buttonStyle(.plain)
       }
     }
-    .padding(.leading, 9)
-    .padding(.trailing, 5)
-    .frame(width: 256, height: 26)
+    .padding(.leading, 8)
+    .padding(.trailing, 4)
+    .frame(width: 256, height: 28)
     .background(
       Studio.inset,
       in: RoundedRectangle(cornerRadius: Studio.Radius.control, style: .continuous))
@@ -368,9 +372,9 @@ struct FitMenuPicker<Option: Identifiable & Hashable>: View {
     }
     .menuStyle(.borderlessButton)
     .fixedSize()
-    .padding(.leading, 10)
+    .padding(.leading, 12)
     .padding(.trailing, 8)
-    .frame(height: 26)
+    .frame(height: 28)
     .background(
       Studio.ctrlFill,
       in: RoundedRectangle(cornerRadius: Studio.Radius.control, style: .continuous))
@@ -407,7 +411,7 @@ struct KeyActionButtonStyle: ButtonStyle {
     configuration.label
       .font(.system(size: 12, weight: .medium))
       .foregroundStyle(Studio.white)
-      .padding(.horizontal, 10)
+      .padding(.horizontal, 12)
       .frame(height: 28)
       .background(
         fill,
@@ -428,7 +432,7 @@ struct StatusPill: View {
   var filledDot = true
 
   var body: some View {
-    HStack(spacing: 6) {
+    HStack(spacing: 4) {
       if filledDot {
         Circle()
           .fill(tone.foreground)
@@ -444,7 +448,7 @@ struct StatusPill: View {
         .lineLimit(1)
     }
     .fixedSize(horizontal: true, vertical: false)
-    .padding(.horizontal, 10)
+    .padding(.horizontal, 8)
     .frame(height: 24)
     .background(tone.background, in: Capsule())
     .overlay(Capsule().strokeBorder(tone.border, lineWidth: 1))
@@ -520,7 +524,7 @@ struct SpeakerAvatarStack: View {
   var body: some View {
     let shown = min(3, max(0, speakerCount))
     if shown > 0 {
-      HStack(spacing: -5) {
+      HStack(spacing: -4) {
         ForEach(0..<shown, id: \.self) { idx in
           let p = SpeakerPalette.forIndex(idx)
           Text(SpeakerIdentity.shortGlyph(orderIndex: idx))
@@ -556,7 +560,7 @@ struct SpeakerPill: View {
 
   var body: some View {
     let p = SpeakerPalette.forIndex(orderIndex)
-    HStack(spacing: 5) {
+    HStack(spacing: 4) {
       Circle()
         .fill(p.foreground)
         .frame(width: 5.5, height: 5.5)
@@ -566,8 +570,8 @@ struct SpeakerPill: View {
         .lineLimit(1)
     }
     .fixedSize(horizontal: true, vertical: false)
-    .padding(.horizontal, 7)
-    .frame(height: 19)
+    .padding(.horizontal, 8)
+    .frame(height: 20)
     .background(p.background, in: Capsule())
     .overlay(Capsule().strokeBorder(p.border, lineWidth: 1))
   }
@@ -582,8 +586,8 @@ struct InlineTag: View {
       .font(.system(size: 10.5, weight: .medium))
       .foregroundStyle(tone.foreground)
       .lineLimit(1)
-      .padding(.horizontal, 7)
-      .frame(minWidth: 38)
+      .padding(.horizontal, 8)
+      .frame(minWidth: 40)
       .frame(height: 20)
       .background(
         tone.background,
@@ -613,6 +617,8 @@ struct GroupedCard<Content: View>: View {
 struct SectionHeading: View {
   let title: String
   var trailing: String? = nil
+  var trailingIcon: TablerGlyph? = nil
+  var monospacedTrailing = false
 
   var body: some View {
     HStack(alignment: .firstTextBaseline) {
@@ -621,9 +627,18 @@ struct SectionHeading: View {
         .foregroundStyle(Studio.secondary)
       Spacer()
       if let trailing {
-        Text(trailing)
-          .font(.system(size: 11))
-          .foregroundStyle(Studio.tertiary)
+        HStack(spacing: 4) {
+          if let trailingIcon {
+            TablerIcon(glyph: trailingIcon, size: 11.5)
+          }
+          Text(verbatim: trailing)
+            .font(
+              monospacedTrailing
+                ? .system(size: 11, design: .monospaced)
+                : .system(size: 11))
+            .monospacedDigit()
+        }
+        .foregroundStyle(Studio.tertiary)
       }
     }
     .padding(.horizontal, 4)
@@ -640,7 +655,7 @@ struct PaneHeader<Trailing: View>: View {
   }
 
   var body: some View {
-    HStack(spacing: 10) {
+    HStack(spacing: 8) {
       Text(title)
         .font(.system(size: 18, weight: .semibold))
         .foregroundStyle(Studio.white)
@@ -656,7 +671,7 @@ struct PaneHeader<Trailing: View>: View {
 }
 
 struct FormDivider: View {
-  var inset: CGFloat = 16
+  var inset: CGFloat = Studio.cardPadding
 
   var body: some View {
     Rectangle()
@@ -675,13 +690,13 @@ struct FormRow<Content: View>: View {
 
   private var resolvedHeight: CGFloat {
     if let height { return height }
-    return subtitle == nil ? 46 : 52
+    return subtitle == nil ? Studio.rowHeightSingle : Studio.rowHeightSubtitle
   }
 
   var body: some View {
     VStack(spacing: 0) {
       HStack(spacing: 12) {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
           Text(title)
             .font(.system(size: 13, weight: .medium))
             .foregroundStyle(Studio.white)
@@ -697,7 +712,7 @@ struct FormRow<Content: View>: View {
         Spacer(minLength: 12)
         trailing
       }
-      .padding(.horizontal, 16)
+      .padding(.horizontal, Studio.cardPadding)
       .frame(height: resolvedHeight)
       if showsDivider {
         FormDivider()
@@ -1017,7 +1032,7 @@ private final class FloatingStatusTooltip {
     case .above:
       origin = NSPoint(
         x: round(screenRect.midX - size.width / 2),
-        y: round(screenRect.maxY + 6))
+        y: round(screenRect.maxY + 8))
       if let visible = parentWindow.screen?.visibleFrame {
         origin.x = min(max(origin.x, visible.minX + 8), visible.maxX - size.width - 8)
       }
@@ -1053,9 +1068,9 @@ private struct BreakdownTooltipBubbleView: View {
   let items: [HoverBreakdownItem]
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 5) {
+    VStack(alignment: .leading, spacing: 4) {
       ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-        HStack(spacing: 7) {
+        HStack(spacing: 8) {
           Circle()
             .fill(item.color)
             .frame(width: 6, height: 6)
@@ -1063,7 +1078,7 @@ private struct BreakdownTooltipBubbleView: View {
             .font(.system(size: 11.5))
             .foregroundStyle(Studio.secondary)
             .lineLimit(1)
-          Spacer(minLength: 14)
+          Spacer(minLength: 16)
           Text(item.value)
             .font(.system(size: 11.5, weight: .semibold))
             .monospacedDigit()
@@ -1073,7 +1088,7 @@ private struct BreakdownTooltipBubbleView: View {
       }
     }
     .fixedSize(horizontal: true, vertical: true)
-    .padding(.horizontal, 11)
+    .padding(.horizontal, 12)
     .padding(.vertical, 8)
     .background(
       Color(red: 0.145, green: 0.149, blue: 0.176),
@@ -1081,7 +1096,7 @@ private struct BreakdownTooltipBubbleView: View {
     .overlay(
       RoundedRectangle(cornerRadius: Studio.Radius.tile, style: .continuous)
         .strokeBorder(Color(red: 0.255, green: 0.267, blue: 0.310), lineWidth: 1))
-    .padding(2)
+    .padding(4)
   }
 }
 
@@ -1091,12 +1106,12 @@ private struct TooltipBubbleView: View {
   let detail: String?
 
   var body: some View {
-    HStack(alignment: detail == nil ? .center : .top, spacing: 7) {
+    HStack(alignment: detail == nil ? .center : .top, spacing: 8) {
       Circle()
         .fill(toneColor)
         .frame(width: 6, height: 6)
         .padding(.top, detail == nil ? 0 : 4)
-      VStack(alignment: .leading, spacing: 2) {
+      VStack(alignment: .leading, spacing: 4) {
         Text(title)
           .font(.system(size: 11.5, weight: .semibold))
           .foregroundStyle(Studio.white)
@@ -1111,14 +1126,14 @@ private struct TooltipBubbleView: View {
       .frame(maxWidth: 224, alignment: .leading)
     }
     .fixedSize(horizontal: true, vertical: true)
-    .padding(.horizontal, 10)
-    .padding(.vertical, 7)
+    .padding(.horizontal, 12)
+    .padding(.vertical, 8)
     .background(
       Color(red: 0.145, green: 0.149, blue: 0.176),
       in: RoundedRectangle(cornerRadius: Studio.Radius.tile, style: .continuous))
     .overlay(
       RoundedRectangle(cornerRadius: Studio.Radius.tile, style: .continuous)
         .strokeBorder(Color(red: 0.255, green: 0.267, blue: 0.310), lineWidth: 1))
-    .padding(2)
+    .padding(4)
   }
 }

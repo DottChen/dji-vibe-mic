@@ -284,7 +284,7 @@ struct HardwareModelStage: View {
     ZStack(alignment: .top) {
       // Main vertical showcase: centered 3D transmitter + model selector pill + 6 pagination dots
       VStack(spacing: 0) {
-        Spacer(minLength: 10)
+        Spacer(minLength: 12)
 
         ZStack {
           Ellipse()
@@ -360,16 +360,16 @@ struct HardwareModelStage: View {
           .menuStyle(.borderlessButton)
           .fixedSize()
           .padding(.horizontal, 12)
-          .frame(minWidth: 134)
-          .frame(height: 26)
+          .frame(minWidth: 136)
+          .frame(height: 28)
           .background(
             Studio.ctrlFill.opacity(0.92),
-            in: RoundedRectangle(cornerRadius: Studio.Radius.tile, style: .continuous))
+            in: RoundedRectangle(cornerRadius: Studio.Radius.control, style: .continuous))
           .overlay(
-            RoundedRectangle(cornerRadius: Studio.Radius.tile, style: .continuous)
+            RoundedRectangle(cornerRadius: Studio.Radius.control, style: .continuous)
               .strokeBorder(Studio.ctrlBorder, lineWidth: 1))
 
-          HStack(spacing: 6) {
+          HStack(spacing: 8) {
             ForEach(MicModel.allCases) { item in
               Circle()
                 .fill(item == displayed ? Studio.accent : Color(white: 0.27))
@@ -378,8 +378,8 @@ struct HardwareModelStage: View {
             }
           }
         }
-        .padding(.top, 6)
-        .padding(.bottom, 14)
+        .padding(.top, 8)
+        .padding(.bottom, 12)
       }
 
       // Top corner overlay: Listening status on left; only show clickable Reset pill when manually previewing another model
@@ -398,7 +398,7 @@ struct HardwareModelStage: View {
           .help(lang.text("返回当前已连接接收器的型号", "Return to connected receiver model"))
         }
       }
-      .padding(.horizontal, 14)
+      .padding(.horizontal, Studio.cardPadding)
       .padding(.top, 12)
     }
     .frame(maxWidth: .infinity)

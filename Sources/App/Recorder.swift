@@ -50,7 +50,9 @@ struct ShortcutRecorder: NSViewRepresentable {
     override var intrinsicContentSize: NSSize { NSSize(width: 196, height: 30) }
 
     override func drawFocusRingMask() {
-      NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+      NSBezierPath(
+        roundedRect: bounds, xRadius: Studio.Radius.control, yRadius: Studio.Radius.control
+      ).fill()
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -65,7 +67,8 @@ struct ShortcutRecorder: NSViewRepresentable {
 
     private func drawRecordingState() {
       let rect = bounds.insetBy(dx: 0.75, dy: 1.0)
-      let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
+      let path = NSBezierPath(
+        roundedRect: rect, xRadius: Studio.Radius.control, yRadius: Studio.Radius.control)
       NSColor(srgbRed: 0.110, green: 0.188, blue: 0.290, alpha: 1).setFill()
       path.fill()
       let stroke =
@@ -93,8 +96,8 @@ struct ShortcutRecorder: NSViewRepresentable {
       guard !caps.isEmpty else { return }
       let capH: CGFloat = 27
       let depthOffset: CGFloat = 1.5
-      let gap: CGFloat = 5
-      let radius: CGFloat = 6
+      let gap: CGFloat = 4
+      let radius: CGFloat = Studio.Radius.control
       let pressedShift: CGFloat = isHighlighted ? (isFlipped ? 1 : -1) : 0
       let disabled = !isEnabled
 

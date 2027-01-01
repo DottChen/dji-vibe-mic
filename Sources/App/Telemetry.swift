@@ -91,20 +91,20 @@ struct BatteryGauge: View {
   }
 
   var body: some View {
-    HStack(spacing: 5) {
+    HStack(spacing: 4) {
       if showsTitle {
         Text(title)
           .font(.system(size: 10.5, weight: .semibold))
           .foregroundStyle(Studio.tertiary)
       }
-      HStack(spacing: 1.5) {
+      HStack(spacing: 4) {
         ForEach(0..<Telemetry.Battery.full, id: \.self) { index in
-          RoundedRectangle(cornerRadius: Studio.Radius.bar, style: .continuous)
+          Capsule()
             .fill(index < (battery.bars ?? 0) ? color : Color(white: 0.24))
-            .frame(width: 2.8, height: 8)
+            .frame(width: 2.4, height: 8)
         }
       }
-      .padding(2)
+      .padding(4)
       .background(
         Studio.inset,
         in: RoundedRectangle(cornerRadius: Studio.Radius.battery, style: .continuous))

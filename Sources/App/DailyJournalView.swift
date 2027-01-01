@@ -87,42 +87,43 @@ struct DailyJournalPane: View {
       }
 
       ScrollView {
-        VStack(alignment: .leading, spacing: 14) {
-          todayHeroCard
-          systemAudioCard
+        VStack(alignment: .leading, spacing: Studio.sectionGap) {
+          todayHeroSection
+          systemAudioSection
           timelineSection
           storageSection
         }
         .padding(.horizontal, Studio.contentPadding)
-        .padding(.vertical, 16)
+        .padding(.vertical, Studio.paneVerticalPadding)
       }
     }
   }
 
-  // MARK: - Card 1: Today Live Hero
+  // MARK: - Section 1: Today's Overview
 
-  private var todayHeroCard: some View {
-    GroupedCard {
-      VStack(alignment: .leading, spacing: 12) {
-        // Top strip: dedicated capture pill + dedicated transcription pill + date + 18-bar meter
-        HStack(spacing: 8) {
-          StatusPill(text: captureStatus.text, tone: captureStatus.tone)
-          if let pipe = pipelineStatus {
-            StatusPill(text: pipe.text, tone: pipe.tone, filledDot: pipe.filledDot)
+  private var todayHeroSection: some View {
+    VStack(alignment: .leading, spacing: Studio.sectionHeaderGap) {
+      SectionHeading(
+        title: lang.text("今日概览", "Today's Overview"),
+        trailing: manifest.dayKey,
+        monospacedTrailing: true)
+
+      GroupedCard {
+        VStack(alignment: .leading, spacing: 12) {
+          // Top strip: dedicated capture pill + dedicated transcription pill + 18-bar meter
+          HStack(spacing: 8) {
+            StatusPill(text: captureStatus.text, tone: captureStatus.tone)
+            if let pipe = pipelineStatus {
+              StatusPill(text: pipe.text, tone: pipe.tone, filledDot: pipe.filledDot)
+            }
+            Spacer()
+            LiveWaveformBars(
+              level: journal.isCapturing ? journal.liveLevel : (model.preview ? 0.72 : 0),
+              active: journal.isCapturing || model.preview)
           }
-          Text(verbatim: manifest.dayKey)
-            .font(.system(size: 12, design: .monospaced))
-            .monospacedDigit()
-            .foregroundStyle(Studio.secondary)
-            .padding(.leading, 2)
-          Spacer()
-          LiveWaveformBars(
-            level: journal.isCapturing ? journal.liveLevel : (model.preview ? 0.72 : 0),
-            active: journal.isCapturing || model.preview)
-        }
 
         // Middle KPI row (4 inset tiles R=8)
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
           kpiTile(
             title: lang.text("有效人声", "Voiced"),
             value: Self.formatDuration(manifest.totalVoicedSeconds),
@@ -194,12 +195,12 @@ struct DailyJournalPane: View {
         // Permanent fixed-height (30pt) activity bar: prevents vertical layout shift & flickering
         steadyStatusStrip
 
-        // Bottom actions (single prominent primary CTA + neutral secondary controls, R=6)
+        // Bottom actions (single prominent primary CTA + neutral secondary controls, R=8)
         HStack(spacing: 8) {
           Button {
             journal.openTodayMarkdown()
           } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
               TablerIcon(glyph: .fileText, size: 13)
               Text(lang.text("打开 Markdown", "Open Markdown"))
             }
@@ -209,7 +210,7 @@ struct DailyJournalPane: View {
           Button {
             journal.openStorageFolder()
           } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
               TablerIcon(glyph: .folder, size: 13)
               Text(lang.text("文件夹", "Folder"))
             }
@@ -219,7 +220,7 @@ struct DailyJournalPane: View {
           Button {
             journal.summarizeToday(forceRetranscribe: false)
           } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
               TablerIcon(glyph: .wand, size: 13)
               Text(lang.text("生成总结", "Summarize"))
             }
@@ -240,7 +241,7 @@ struct DailyJournalPane: View {
           Button {
             journal.scanMountedTransmitter(manual: true)
           } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
               TablerIcon(glyph: .usb, size: 13)
               Text(lang.text("扫描内录", "Scan TX"))
             }
@@ -249,124 +250,129 @@ struct DailyJournalPane: View {
           .disabled(journal.isProcessing)
         }
       }
-      .padding(12)
+      .padding(Studio.cardPadding)
+    }
     }
   }
 
-  // MARK: - Dedicated Control: System Audio Speech Capture
+  // MARK: - Section 2: System Audio Speech Capture
 
-  private var systemAudioCard: some View {
+  private var systemAudioSection: some View {
     let enabled = journal.config.captureSystemAudio
     let sysError = journal.systemAudioError
     let capturing = journal.isCapturingSystemAudio
 
-    return GroupedCard {
-      VStack(spacing: 0) {
-        HStack(spacing: 12) {
-          VStack(alignment: .leading, spacing: 2) {
-            Text(lang.text("同时录制电脑音频", "Record System Audio"))
-              .font(.system(size: 13, weight: .medium))
-              .foregroundStyle(Studio.white)
-              .lineLimit(1)
-            Text(
-              lang.text(
-                "会议 / 通话 / 视频人声 · 耳机与扬声器通用 · 自动过滤音乐",
-                "Meetings, calls & videos · headphones or speakers · music filtered")
-            )
-            .font(.system(size: 11))
-            .foregroundStyle(Studio.tertiary)
-            .lineLimit(1)
-            .truncationMode(.tail)
-          }
+    return VStack(alignment: .leading, spacing: Studio.sectionHeaderGap) {
+      SectionHeading(title: lang.text("电脑音频", "System Audio"))
 
-          Spacer(minLength: 8)
-
-          if enabled {
-            if sysError != nil {
-              StatusPill(text: lang.text("需系统音频权限", "Needs Access"), tone: .amber)
-              Button(lang.text("系统设置…", "Settings…")) {
-                journal.openSystemAudioPrivacySettings()
-              }
-              .buttonStyle(VibeButtonStyle(height: 24))
-            } else if !journal.config.enabled {
-              StatusPill(
-                text: lang.text("需开启每日录音", "Enable Journal"),
-                tone: .muted, filledDot: false)
-            } else if capturing {
-              if journal.systemAudioState == .receivingAudio || model.preview {
-                SystemAudioMiniBars(
-                  level: model.preview ? 0.45 : journal.systemAudioLevel,
-                  active: capturing || model.preview)
-              }
-              StatusPill(
-                text: journal.systemAudioVoiceActive
-                  ? lang.text("人声捕获中", "Speech")
-                  : lang.text("监听中", "Listening"),
-                tone: .violet,
-                filledDot: true)
-            }
-          }
-
-          Toggle(
-            lang.text("同时录制电脑音频", "Record System Audio"),
-            isOn: Binding(
-              get: { journal.config.captureSystemAudio },
-              set: { journal.setCaptureSystemAudio($0) })
-          )
-          .toggleStyle(.switch)
-          .labelsHidden()
-          .controlSize(.small)
-          .accessibilityIdentifier("daily.systemAudio")
-        }
-        .padding(.horizontal, 16)
-        .frame(height: 50)
-
-        if enabled {
-          FormDivider(inset: 16)
+      GroupedCard {
+        VStack(spacing: 0) {
           HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-              Text(lang.text("自动排除音乐软件", "Exclude Music Players"))
+            VStack(alignment: .leading, spacing: 4) {
+              Text(lang.text("同时录制电脑音频", "Record System Audio"))
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Studio.white)
                 .lineLimit(1)
-              Text(excludedMusicSubtitle)
-                .font(.system(size: 11))
-                .foregroundStyle(
-                  journal.config.excludeMusicApps && !journal.excludedMusicApps.isEmpty
-                    ? Studio.secondary : Studio.tertiary)
-                .lineLimit(1)
-                .truncationMode(.tail)
+              Text(
+                lang.text(
+                  "会议 / 通话 / 视频人声 · 耳机与扬声器通用 · 自动过滤音乐",
+                  "Meetings, calls & videos · headphones or speakers · music filtered")
+              )
+              .font(.system(size: 11))
+              .foregroundStyle(Studio.tertiary)
+              .lineLimit(1)
+              .truncationMode(.tail)
             }
+
             Spacer(minLength: 8)
+
+            if enabled {
+              if sysError != nil {
+                StatusPill(text: lang.text("需系统音频权限", "Needs Access"), tone: .amber)
+                Button(lang.text("系统设置…", "Settings…")) {
+                  journal.openSystemAudioPrivacySettings()
+                }
+                .buttonStyle(VibeButtonStyle(height: 24))
+              } else if !journal.config.enabled {
+                StatusPill(
+                  text: lang.text("需开启每日录音", "Enable Journal"),
+                  tone: .muted, filledDot: false)
+              } else if capturing {
+                if journal.systemAudioState == .receivingAudio || model.preview {
+                  SystemAudioMiniBars(
+                    level: model.preview ? 0.45 : journal.systemAudioLevel,
+                    active: capturing || model.preview)
+                }
+                StatusPill(
+                  text: journal.systemAudioVoiceActive
+                    ? lang.text("人声捕获中", "Speech")
+                    : lang.text("监听中", "Listening"),
+                  tone: .violet,
+                  filledDot: true)
+              }
+            }
+
             Toggle(
-              lang.text("自动排除音乐软件", "Exclude Music Players"),
+              lang.text("同时录制电脑音频", "Record System Audio"),
               isOn: Binding(
-                get: { journal.config.excludeMusicApps },
-                set: { journal.setExcludeMusicApps($0) })
+                get: { journal.config.captureSystemAudio },
+                set: { journal.setCaptureSystemAudio($0) })
             )
             .toggleStyle(.switch)
             .labelsHidden()
             .controlSize(.small)
-            .accessibilityIdentifier("daily.excludeMusicApps")
+            .accessibilityIdentifier("daily.systemAudio")
           }
-          .padding(.horizontal, 16)
-          .frame(height: 48)
-        }
+          .padding(.horizontal, Studio.cardPadding)
+          .frame(height: Studio.rowHeightSubtitle)
 
-        if let sysError, enabled {
-          FormDivider(inset: 16)
-          HStack(spacing: 8) {
-            TablerIcon(glyph: .alertTriangle, size: 12.5)
-              .foregroundStyle(Studio.amber)
-            Text(sysError)
-              .font(.system(size: 11))
-              .foregroundStyle(Studio.amberText)
-              .lineLimit(2)
-            Spacer(minLength: 0)
+          if enabled {
+            FormDivider()
+            HStack(spacing: 12) {
+              VStack(alignment: .leading, spacing: 4) {
+                Text(lang.text("自动排除音乐软件", "Exclude Music Players"))
+                  .font(.system(size: 13, weight: .medium))
+                  .foregroundStyle(Studio.white)
+                  .lineLimit(1)
+                Text(excludedMusicSubtitle)
+                  .font(.system(size: 11))
+                  .foregroundStyle(
+                    journal.config.excludeMusicApps && !journal.excludedMusicApps.isEmpty
+                      ? Studio.secondary : Studio.tertiary)
+                  .lineLimit(1)
+                  .truncationMode(.tail)
+              }
+              Spacer(minLength: 8)
+              Toggle(
+                lang.text("自动排除音乐软件", "Exclude Music Players"),
+                isOn: Binding(
+                  get: { journal.config.excludeMusicApps },
+                  set: { journal.setExcludeMusicApps($0) })
+              )
+              .toggleStyle(.switch)
+              .labelsHidden()
+              .controlSize(.small)
+              .accessibilityIdentifier("daily.excludeMusicApps")
+            }
+            .padding(.horizontal, Studio.cardPadding)
+            .frame(height: Studio.rowHeightSubtitle)
           }
-          .padding(.horizontal, 16)
-          .padding(.vertical, 8)
-          .background(Studio.amberSoft.opacity(0.65))
+
+          if let sysError, enabled {
+            FormDivider()
+            HStack(spacing: 8) {
+              TablerIcon(glyph: .alertTriangle, size: 12.5)
+                .foregroundStyle(Studio.amber)
+              Text(sysError)
+                .font(.system(size: 11))
+                .foregroundStyle(Studio.amberText)
+                .lineLimit(2)
+              Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Studio.cardPadding)
+            .padding(.vertical, 8)
+            .background(Studio.amberSoft.opacity(0.65))
+          }
         }
       }
     }
@@ -493,8 +499,8 @@ struct DailyJournalPane: View {
           .lineLimit(1)
       }
     }
-    .padding(.horizontal, 10)
-    .frame(height: 30)
+    .padding(.horizontal, 12)
+    .frame(height: 32)
     .background(bg, in: RoundedRectangle(cornerRadius: Studio.Radius.control, style: .continuous))
     .overlay(
       RoundedRectangle(cornerRadius: Studio.Radius.control, style: .continuous)
@@ -537,9 +543,9 @@ struct DailyJournalPane: View {
       }
       footer()
     }
-    .padding(.horizontal, 10)
+    .padding(.horizontal, 12)
     .padding(.vertical, 8)
-    .frame(maxWidth: .infinity, minHeight: 54, alignment: .topLeading)
+    .frame(maxWidth: .infinity, minHeight: 56, alignment: .topLeading)
     .background(
       Studio.inset,
       in: RoundedRectangle(cornerRadius: Studio.Radius.tile, style: .continuous))
@@ -559,16 +565,19 @@ struct DailyJournalPane: View {
       .reversed()
     let items = Array(ordered)
     let isScrollable = items.count > 4 || expandedSegmentID != nil
-    let listHeight: CGFloat = isScrollable ? 206 : CGFloat(items.count) * 42
+    let listHeight: CGFloat =
+      isScrollable
+      ? 208
+      : CGFloat(items.count) * 44 + CGFloat(max(0, items.count - 1))
 
-    return VStack(alignment: .leading, spacing: 8) {
+    return VStack(alignment: .leading, spacing: Studio.sectionHeaderGap) {
       SectionHeading(
         title: lang.text("今日时间线", "Today's Timeline"),
         trailing: items.isEmpty ? nil : lang.text("\(items.count) 段", "\(items.count)"))
 
       GroupedCard {
         if items.isEmpty {
-          HStack(spacing: 10) {
+          HStack(spacing: 8) {
             TablerIcon(glyph: .waveform, size: 15)
               .foregroundStyle(Studio.tertiary)
             Text(
@@ -580,8 +589,8 @@ struct DailyJournalPane: View {
             .foregroundStyle(Studio.secondary)
             Spacer()
           }
-          .padding(.horizontal, 16)
-          .frame(height: 52)
+          .padding(.horizontal, Studio.cardPadding)
+          .frame(height: Studio.rowHeightSubtitle)
         } else {
           ZStack(alignment: .bottom) {
             ScrollView(.vertical, showsIndicators: true) {
@@ -621,7 +630,7 @@ struct DailyJournalPane: View {
     let turns = seg.speakerTurns
 
     return VStack(alignment: .leading, spacing: 0) {
-      HStack(spacing: 9) {
+      HStack(spacing: 8) {
         Text(verbatim: Self.timeFormatter.string(from: seg.startDate))
           .font(.system(size: 12, design: .monospaced))
           .monospacedDigit()
@@ -649,15 +658,15 @@ struct DailyJournalPane: View {
           .monospacedDigit()
           .foregroundStyle(Studio.tertiary)
       }
-      .padding(.horizontal, 16)
-      .frame(height: 42)
+      .padding(.horizontal, Studio.cardPadding)
+      .frame(height: 44)
       .contentShape(Rectangle())
       .onTapGesture {
         expandedSegmentID = isExpanded ? nil : seg.id
       }
 
       if isExpanded {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
           if seg.hasSpeakers && !turns.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
               ForEach(turns) { turn in
@@ -673,7 +682,7 @@ struct DailyJournalPane: View {
               .fixedSize(horizontal: false, vertical: true)
           }
 
-          HStack(spacing: 10) {
+          HStack(spacing: 8) {
             Text(verbatim: timeRangeLabel(for: seg))
               .font(.system(size: 11, design: .monospaced))
               .monospacedDigit()
@@ -714,9 +723,9 @@ struct DailyJournalPane: View {
             .buttonStyle(.plain)
           }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, Studio.cardPadding)
         .padding(.bottom, 12)
-        .padding(.top, 2)
+        .padding(.top, 4)
       }
 
       if showsDivider {
@@ -736,14 +745,14 @@ struct DailyJournalPane: View {
   private func speakerTurnBlock(_ turn: SpeakerTurn, source: RecordingSource) -> some View {
     let idx = turn.speakerOrderIndex ?? 0
     let palette = SpeakerPalette.forIndex(idx)
-    return HStack(alignment: .top, spacing: 9) {
-      RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+    return HStack(alignment: .top, spacing: 8) {
+      Capsule()
         .fill(turn.speakerOrderIndex != nil ? palette.foreground.opacity(0.85) : Studio.rule)
         .frame(width: 2.5)
-        .padding(.vertical, 2)
+        .padding(.vertical, 4)
 
       VStack(alignment: .leading, spacing: 4) {
-        HStack(spacing: 7) {
+        HStack(spacing: 8) {
           if let spkIdx = turn.speakerOrderIndex {
             SpeakerPill(orderIndex: spkIdx, source: source, language: lang)
           }
@@ -761,7 +770,7 @@ struct DailyJournalPane: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
     }
-    .padding(.horizontal, 10)
+    .padding(.horizontal, 12)
     .padding(.vertical, 8)
     .background(
       Studio.inset,
@@ -782,10 +791,10 @@ struct DailyJournalPane: View {
   // MARK: - Card 3: Storage & Automation
 
   private var storageSection: some View {
-    VStack(alignment: .leading, spacing: 8) {
+    VStack(alignment: .leading, spacing: Studio.sectionHeaderGap) {
       SectionHeading(title: lang.text("存储与自动化", "Storage & Automation"))
       GroupedCard {
-        FormRow(title: lang.text("保存目录", "Storage Folder"), height: 42, showsDivider: true) {
+        FormRow(title: lang.text("保存目录", "Storage Folder"), showsDivider: true) {
           Text(verbatim: journal.config.displayStoragePath)
             .font(.system(size: 12, design: .monospaced))
             .foregroundStyle(Studio.secondary)
@@ -797,7 +806,7 @@ struct DailyJournalPane: View {
 
         FormRow(
           title: lang.text("自动导入发射器内录", "Auto-Import Transmitter Audio"),
-          height: 42, showsDivider: true
+          showsDivider: true
         ) {
           Button {
             pickInternalImportDirectory()
@@ -823,7 +832,7 @@ struct DailyJournalPane: View {
 
         FormRow(
           title: lang.text("断开或导入后自动总结", "Auto-Summarize on Disconnect / Import"),
-          height: 42, showsDivider: false
+          showsDivider: false
         ) {
           Toggle(
             lang.text("自动总结", "Auto-Summarize"),
@@ -895,15 +904,15 @@ private struct SystemAudioMiniBars: View {
 
   var body: some View {
     let litCount = active ? min(shape.count, max(1, Int((Double(level) * 6.5).rounded()))) : 0
-    HStack(spacing: 2) {
+    HStack(spacing: 4) {
       ForEach(shape.indices, id: \.self) { i in
         let isLit = i < litCount
-        RoundedRectangle(cornerRadius: 1, style: .continuous)
+        Capsule()
           .fill(isLit ? Studio.violet : Color(white: 0.25))
           .frame(width: 2.5, height: isLit ? shape[i] : 4)
       }
     }
-    .frame(height: 14)
+    .frame(height: 16)
   }
 }
 
@@ -915,15 +924,15 @@ private struct LiveWaveformBars: View {
 
   var body: some View {
     let litCount = active ? min(shape.count, max(2, Int((Double(level) * 16.0).rounded()))) : 0
-    HStack(spacing: 2.5) {
+    HStack(spacing: 4) {
       ForEach(shape.indices, id: \.self) { i in
         let isLit = i < litCount
         let color = i >= 11 ? Studio.amber : Studio.green
-        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+        Capsule()
           .fill(isLit ? color : Color(white: 0.23))
           .frame(width: 3.5, height: isLit ? shape[i] : 4)
       }
     }
-    .frame(height: 18)
+    .frame(height: 16)
   }
 }
