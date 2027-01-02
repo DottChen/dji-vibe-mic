@@ -140,6 +140,9 @@ final class AppModel: ObservableObject {
   func setLanguage(_ value: AppLanguage) {
     language = value
     defaults?.set(value.rawValue, forKey: AppLanguage.defaultsKey)
+    if preview {
+      dailyJournal.refreshPreviewLanguage(value)
+    }
   }
 
   func setListensOnLaunch(_ value: Bool) {

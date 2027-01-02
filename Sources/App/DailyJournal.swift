@@ -1004,105 +1004,16 @@ final class DailyJournal: ObservableObject {
       self.voiceprintProfiles = [
         VoiceprintProfile(
           id: "preview-vp-1", name: "Dott", embedding: [Float](repeating: 0.0625, count: 256),
-          sampleCount: 5, colorIndex: 0, updatedAt: now.addingTimeInterval(-3600)),
+          sampleCount: 6, colorIndex: 0, updatedAt: now.addingTimeInterval(-3600),
+          correctionCount: 3),
         VoiceprintProfile(
           id: "preview-vp-2", name: "Alex", embedding: [Float](repeating: -0.0625, count: 256),
-          sampleCount: 3, colorIndex: 1, updatedAt: now.addingTimeInterval(-1800)),
+          sampleCount: 4, colorIndex: 1, updatedAt: now.addingTimeInterval(-1800),
+          correctionCount: 2),
       ]
       let yesterday = DailyStorage.dayKey(for: now.addingTimeInterval(-86_400))
       self.availableDayKeys = [today, yesterday]
-      let sampleManifest = DailyManifest(
-        dayKey: today,
-        segments: [
-          DailySegment(
-            id: "preview-1", source: .live, sourceDetail: nil,
-            startDate: now.addingTimeInterval(-19800), endDate: now.addingTimeInterval(-19400),
-            rawDuration: 600, voicedDuration: 240, mergedOffset: 0, mergedDuration: 240,
-            transcript: [
-              TranscriptLine(
-                startOffset: 0, endOffset: 5, wallClock: now.addingTimeInterval(-19800),
-                text: "确认了单声道设置和发射器自动切麦方案，插在 CalDigit 扩展坞上信号和电平都很稳定。",
-                speaker: "Dott")
-            ], transcriptError: nil),
-          DailySegment(
-            id: "preview-2", source: .internal, sourceDetail: "TX01_MIC002_123015_enh.wav",
-            startDate: now.addingTimeInterval(-14400), endDate: now.addingTimeInterval(-14100),
-            rawDuration: 900, voicedDuration: 260, mergedOffset: 240, mergedDuration: 260,
-            transcript: [
-              TranscriptLine(
-                startOffset: 0, endOffset: 5, wallClock: now.addingTimeInterval(-14400),
-                text: "外出散步产品想法备忘：把每日录音汇总成结构化 Markdown 日报，并自动去重与电脑端重叠的时段。",
-                speaker: "Dott")
-            ], transcriptError: nil),
-          DailySegment(
-            id: "preview-3", source: .live, sourceDetail: nil,
-            startDate: now.addingTimeInterval(-10800), endDate: now.addingTimeInterval(-10500),
-            rawDuration: 720, voicedDuration: 210, mergedOffset: 500, mergedDuration: 210,
-            transcript: [
-              TranscriptLine(
-                startOffset: 0, endOffset: 5, wallClock: now.addingTimeInterval(-10800),
-                text: "整理豆包 Seed-ASR 2.0、Gemini 3.5 Transcribe 与 OpenAI gpt-transcribe 语音模型选项。")
-            ], transcriptError: nil),
-          DailySegment(
-            id: "preview-4", source: .systemAudio, sourceDetail: nil,
-            startDate: now.addingTimeInterval(-7200), endDate: now.addingTimeInterval(-6920),
-            rawDuration: 660, voicedDuration: 185, mergedOffset: 710, mergedDuration: 185,
-            transcript: [
-              TranscriptLine(
-                startOffset: 0, endOffset: 11, wallClock: now.addingTimeInterval(-7200),
-                text: "这周版本重点是把电脑系统音频人声也接进来，开会戴耳机也能完整记下对方说的重点。", speaker: "Alex"),
-              TranscriptLine(
-                startOffset: 12, endOffset: 23, wallClock: now.addingTimeInterval(-7188),
-                text: "同意，纯背景音乐和提示音自动过滤掉，时间线里用独立标签标出电脑音频就行。", speaker: "speaker_1"),
-            ], transcriptError: nil),
-          DailySegment(
-            id: "preview-5", source: .live, sourceDetail: nil,
-            startDate: now.addingTimeInterval(-3600), endDate: now.addingTimeInterval(-3360),
-            rawDuration: 540, voicedDuration: 155, mergedOffset: 895, mergedDuration: 155,
-            transcript: [
-              TranscriptLine(
-                startOffset: 0, endOffset: 5, wallClock: now.addingTimeInterval(-3600),
-                text: "优化语音端点检测：扩大 120–5200Hz 人声带通并拉长前后留白，避免说话首尾几个字被裁掉。")
-            ], transcriptError: nil),
-          DailySegment(
-            id: "preview-6", source: .systemAudio, sourceDetail: nil,
-            startDate: now.addingTimeInterval(-1800), endDate: now.addingTimeInterval(-1540),
-            rawDuration: 480, voicedDuration: 132, mergedOffset: 1050, mergedDuration: 132,
-            transcript: [
-              TranscriptLine(
-                startOffset: 0, endOffset: 12, wallClock: now.addingTimeInterval(-1800),
-                text: "背景音乐下的人声过滤测试已经通过了，音乐再响也不会误触。", speaker: "Alex"),
-              TranscriptLine(
-                startOffset: 13, endOffset: 24, wallClock: now.addingTimeInterval(-1787),
-                text: "那接下来把豆包和 Gemini 的说话人识别接进来，方便开会时区分不同人。", speaker: "Dott"),
-              TranscriptLine(
-                startOffset: 25, endOffset: 38, wallClock: now.addingTimeInterval(-1775),
-                text: "没问题，时间线展开后按角色配色展示，复制和总结都会带上说话人标签。", speaker: "speaker_2"),
-            ], transcriptError: nil),
-          DailySegment(
-            id: "preview-7", source: .live, sourceDetail: nil,
-            startDate: now.addingTimeInterval(-420), endDate: now.addingTimeInterval(-310),
-            rawDuration: 360, voicedDuration: 96, mergedOffset: 1182, mergedDuration: 96,
-            transcript: [
-              TranscriptLine(
-                startOffset: 0, endOffset: 14, wallClock: now.addingTimeInterval(-420),
-                text: "这版时间线展开后会把连续同一人的话合并成一段，并给不同说话人配上独立颜色标签。", speaker: "Dott"),
-              TranscriptLine(
-                startOffset: 15, endOffset: 29, wallClock: now.addingTimeInterval(-405),
-                text: "看起来非常清晰，总结的时候也能直接分清谁提的观点和谁负责跟进。", speaker: "Alex"),
-            ], transcriptError: nil),
-        ],
-        skippedOverlaps: [
-          SkippedInternalSpan(
-            fileName: "TX01_MIC001_094200_enh.wav",
-            startDate: now.addingTimeInterval(-19800), endDate: now.addingTimeInterval(-19400),
-            reason: "overlapped_with_live")
-        ],
-        totalLiveRawSeconds: 2220,
-        totalSystemRawSeconds: 1140,
-        totalInternalRawSeconds: 900,
-        summaryMarkdown: "### 核心要点\n- 完成 VibeMic 每日录音与系统音频人声采集。",
-        summaryUpdatedAt: now.addingTimeInterval(-600))
+      let sampleManifest = Self.makePreviewManifest(dayKey: today, now: now, language: language())
       self.todayManifest = sampleManifest
       self.selectedManifest = sampleManifest
     } else {
@@ -1120,6 +1031,142 @@ final class DailyJournal: ObservableObject {
     if let observer = mountObserver {
       NSWorkspace.shared.notificationCenter.removeObserver(observer)
     }
+  }
+
+  func refreshPreviewLanguage(_ language: AppLanguage) {
+    guard preview else { return }
+    statusDetail = language.text("正在转录实时语音…", "Transcribing live speech…")
+    let sample = Self.makePreviewManifest(dayKey: todayDayKey, now: Date(), language: language)
+    todayManifest = sample
+    selectedManifest = sample
+  }
+
+  private static func makePreviewManifest(
+    dayKey: String, now: Date, language: AppLanguage
+  ) -> DailyManifest {
+    DailyManifest(
+      dayKey: dayKey,
+      segments: [
+        DailySegment(
+          id: "preview-1", source: .live, sourceDetail: nil,
+          startDate: now.addingTimeInterval(-19800), endDate: now.addingTimeInterval(-19400),
+          rawDuration: 600, voicedDuration: 240, mergedOffset: 0, mergedDuration: 240,
+          transcript: [
+            TranscriptLine(
+              startOffset: 0, endOffset: 5, wallClock: now.addingTimeInterval(-19800),
+              text: language.text(
+                "确认了单声道设置和发射器自动切麦方案，插在 CalDigit 扩展坞上信号和电平都很稳定。",
+                "Confirmed mono gain and auto mic switching on the CalDigit dock — levels and USB signal look rock-solid."),
+              speaker: "Dott")
+          ], transcriptError: nil, manualSpeakers: ["Dott"]),
+        DailySegment(
+          id: "preview-2", source: .internal, sourceDetail: "TX01_MIC002_123015_enh.wav",
+          startDate: now.addingTimeInterval(-14400), endDate: now.addingTimeInterval(-14100),
+          rawDuration: 900, voicedDuration: 260, mergedOffset: 240, mergedDuration: 260,
+          transcript: [
+            TranscriptLine(
+              startOffset: 0, endOffset: 5, wallClock: now.addingTimeInterval(-14400),
+              text: language.text(
+                "外出散步产品想法备忘：把每日录音汇总成结构化 Markdown 日报，并自动去重与电脑端重叠的时段。",
+                "Outdoor walk memo: merge daily voice notes into structured Markdown journals and auto-deduplicate clips already captured live."),
+              speaker: "Dott")
+          ], transcriptError: nil),
+        DailySegment(
+          id: "preview-3", source: .live, sourceDetail: nil,
+          startDate: now.addingTimeInterval(-10800), endDate: now.addingTimeInterval(-10500),
+          rawDuration: 720, voicedDuration: 210, mergedOffset: 500, mergedDuration: 210,
+          transcript: [
+            TranscriptLine(
+              startOffset: 0, endOffset: 5, wallClock: now.addingTimeInterval(-10800),
+              text: language.text(
+                "整理豆包 Seed-ASR 2.0、Gemini 3.5 Transcribe 与 OpenAI gpt-transcribe 语音模型选项。",
+                "Reviewed ASR engine presets across Apple SpeechAnalyzer, Doubao Seed-ASR 2.0, Gemini 3.5 Transcribe, and OpenAI gpt-transcribe."))
+          ], transcriptError: nil),
+        DailySegment(
+          id: "preview-4", source: .systemAudio, sourceDetail: nil,
+          startDate: now.addingTimeInterval(-7200), endDate: now.addingTimeInterval(-6920),
+          rawDuration: 660, voicedDuration: 185, mergedOffset: 710, mergedDuration: 185,
+          transcript: [
+            TranscriptLine(
+              startOffset: 0, endOffset: 11, wallClock: now.addingTimeInterval(-7200),
+              text: language.text(
+                "这周版本重点是把电脑系统音频人声也接进来，开会戴耳机也能完整记下对方说的重点。",
+                "This release adds CoreAudio system speech capture so remote voices on calls are recorded whether you wear headphones or use speakers."),
+              speaker: "Alex"),
+            TranscriptLine(
+              startOffset: 12, endOffset: 23, wallClock: now.addingTimeInterval(-7188),
+              text: language.text(
+                "同意，纯背景音乐和提示音自动过滤掉，时间线里用独立标签标出电脑音频就行。",
+                "Agreed — excluding Spotify and Apple Music automatically while tagging system audio separately keeps the timeline super clean."),
+              speaker: "speaker_1"),
+          ], transcriptError: nil),
+        DailySegment(
+          id: "preview-5", source: .live, sourceDetail: nil,
+          startDate: now.addingTimeInterval(-3600), endDate: now.addingTimeInterval(-3360),
+          rawDuration: 540, voicedDuration: 155, mergedOffset: 895, mergedDuration: 155,
+          transcript: [
+            TranscriptLine(
+              startOffset: 0, endOffset: 5, wallClock: now.addingTimeInterval(-3600),
+              text: language.text(
+                "优化语音端点检测：扩大 120–5200Hz 人声带通并拉长前后留白，避免说话首尾几个字被裁掉。",
+                "Tuned neural speech gating and pre-roll padding so leading and trailing words never get clipped during natural pauses."))
+          ], transcriptError: nil),
+        DailySegment(
+          id: "preview-6", source: .systemAudio, sourceDetail: nil,
+          startDate: now.addingTimeInterval(-1800), endDate: now.addingTimeInterval(-1540),
+          rawDuration: 480, voicedDuration: 132, mergedOffset: 1050, mergedDuration: 132,
+          transcript: [
+            TranscriptLine(
+              startOffset: 0, endOffset: 12, wallClock: now.addingTimeInterval(-1800),
+              text: language.text(
+                "背景音乐下的人声过滤测试已经通过了，音乐再响也不会误触。",
+                "Loudspeaker echo cancellation hit 42 dB ERLE — background music stays silent while your lapel mic still picks up double-talk."),
+              speaker: "Alex"),
+            TranscriptLine(
+              startOffset: 13, endOffset: 24, wallClock: now.addingTimeInterval(-1787),
+              text: language.text(
+                "那接下来把豆包和 Gemini 的说话人识别接进来，方便开会时区分不同人。",
+                "Awesome. On-device CoreML voiceprints now match at 140 segments/sec on ANE and continuously calibrate whenever you confirm or correct a label."),
+              speaker: "Dott"),
+            TranscriptLine(
+              startOffset: 25, endOffset: 38, wallClock: now.addingTimeInterval(-1775),
+              text: language.text(
+                "没问题，时间线展开后按角色配色展示，复制和总结都会带上说话人标签。",
+                "Looks super clear — every expanded turn keeps its speaker badge, inline audio playback, and flows straight into the daily Markdown summary."),
+              speaker: "speaker_2"),
+          ], transcriptError: nil, manualSpeakers: ["Dott"]),
+        DailySegment(
+          id: "preview-7", source: .live, sourceDetail: nil,
+          startDate: now.addingTimeInterval(-420), endDate: now.addingTimeInterval(-310),
+          rawDuration: 360, voicedDuration: 96, mergedOffset: 1182, mergedDuration: 96,
+          transcript: [
+            TranscriptLine(
+              startOffset: 0, endOffset: 14, wallClock: now.addingTimeInterval(-420),
+              text: language.text(
+                "这版时间线展开后会把连续同一人的话合并成一段，并给不同说话人配上独立颜色标签。",
+                "Expanded clips group consecutive turns per speaker with distinct colors and one-click voiceprint calibration."),
+              speaker: "Dott"),
+            TranscriptLine(
+              startOffset: 15, endOffset: 29, wallClock: now.addingTimeInterval(-405),
+              text: language.text(
+                "看起来非常清晰，总结的时候也能直接分清谁提的观点和谁负责跟进。",
+                "Makes it effortless to review action items and who owns each follow-up at the end of the day."),
+              speaker: "Alex"),
+          ], transcriptError: nil),
+      ],
+      skippedOverlaps: [
+        SkippedInternalSpan(
+          fileName: "TX01_MIC001_094200_enh.wav",
+          startDate: now.addingTimeInterval(-19800), endDate: now.addingTimeInterval(-19400),
+          reason: "overlapped_with_live")
+      ],
+      totalLiveRawSeconds: 2220,
+      totalSystemRawSeconds: 1140,
+      totalInternalRawSeconds: 900,
+      summaryMarkdown: language.text(
+        "### 核心要点\n- 完成 VibeMic 每日录音与系统音频人声采集。",
+        "### Key Highlights\n- Shipped loudspeaker echo cancellation, on-device CoreML voiceprint calibration, and system audio speech journaling."),
+      summaryUpdatedAt: now.addingTimeInterval(-600))
   }
 
   var todayDayKey: String { DailyStorage.dayKey(for: Date()) }

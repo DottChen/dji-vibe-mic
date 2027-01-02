@@ -1316,13 +1316,46 @@ extension MenuApp {
     try! expRep.representation(using: .png, properties: [:])!
       .write(to: outDir.appendingPathComponent("tab-daily-speakers-zh.png"), options: .atomic)
 
-    // English: primary shortcuts & device tabs
+    // English: all 5 unified sidebar tabs + expanded multi-speaker meeting dialogue
     model.selectModel(nil)
     model.setLanguage(.english)
-    model.selectedTab = .shortcuts
-    snapshot("tab-shortcuts-en.png")
-    model.selectedTab = .device
-    snapshot("tab-device-en.png")
+    for tab in SidebarTab.allCases {
+      model.selectedTab = tab
+      if tab == .ai {
+        model.dailyJournal.updateConfig {
+          $0.transcriptionProvider = .gemini
+          $0.transcriptionGeminiModel = .gemini35Transcribe
+          $0.transcriptionLocale = .enUS
+          $0.summaryProvider = .claudeCLI
+          $0.claudeCLIModel = .claudeSonnet56
+          $0.summaryEffort = .medium
+        }
+      }
+      snapshot("tab-\(tab.rawValue)-en.png")
+    }
+
+    // Expanded multi-speaker dialogue preview render on Daily Journal in English
+    let expandedHostEn = NSHostingView(
+      rootView: DailyJournalPane(
+        model: model, journal: model.dailyJournal, initialExpandedID: "preview-6")
+        .frame(width: Studio.size.width - Studio.sidebarWidth - 1, height: Studio.size.height)
+        .background(Studio.panel)
+        .preferredColorScheme(.dark)
+        .environment(\.colorScheme, .dark))
+    expandedHostEn.frame = NSRect(
+      origin: .zero,
+      size: CGSize(width: Studio.size.width - Studio.sidebarWidth - 1, height: Studio.size.height))
+    let expWindowEn = NSWindow(
+      contentRect: expandedHostEn.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+    expWindowEn.appearance = NSAppearance(named: .darkAqua)
+    expWindowEn.contentView = expandedHostEn
+    expandedHostEn.layoutSubtreeIfNeeded()
+    expWindowEn.displayIfNeeded()
+    RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+    let expRepEn = expandedHostEn.bitmapImageRepForCachingDisplay(in: expandedHostEn.bounds)!
+    expandedHostEn.cacheDisplay(in: expandedHostEn.bounds, to: expRepEn)
+    try! expRepEn.representation(using: .png, properties: [:])!
+      .write(to: outDir.appendingPathComponent("tab-daily-speakers-en.png"), options: .atomic)
     print("PASS native unified sidebar window (900x608) and all tab renders in .build/renders/")
   }
 

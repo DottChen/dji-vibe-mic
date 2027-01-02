@@ -1,30 +1,30 @@
 https://github.com/user-attachments/assets/80b062d1-df3a-475c-8b35-4b22b99f5ec0
 
 <p align="center">
-  <a href="https://github.com/lovin-studio/dji-vibe-mic/releases/tag/v0.3.3"><img src="docs/images/hero.png" width="100%" alt="VibeMic — DJI 无线麦克风快捷键、每日人声录音总结、电脑系统音频采集与本机 CoreML 说话人识别"></a>
+  <a href="https://github.com/lovin-studio/dji-vibe-mic/releases/tag/v0.3.9"><img src="docs/images/hero.png" width="100%" alt="VibeMic — DJI 无线麦克风快捷键、每日人声录音总结、电脑系统音频采集与本机 CoreML 说话人识别"></a>
 </p>
 
-<p align="center"><strong><a href="https://github.com/lovin-studio/dji-vibe-mic/releases/download/v0.3.3/VibeMic-0.3.3-macOS-arm64.dmg">下载 VibeMic v0.3.3 Mac 版 (.dmg)</a></strong> <sub> Apple 芯片，macOS 26 及以上 | 已通过 Apple 公证</sub></p>
+<p align="center"><strong><a href="https://github.com/lovin-studio/dji-vibe-mic/releases/download/v0.3.9/VibeMic-0.3.9-macOS-arm64.dmg">下载 VibeMic v0.3.9 Mac 版 (.dmg)</a></strong> <sub> Apple 芯片，macOS 26 及以上 | 已通过 Apple 公证</sub></p>
 
 <h3 align="center">复制下面这句话，发给你的编程助手</h3>
 
 ```text
-请从 https://github.com/JosssphZhou/dji-vibe-mic 给我的 Mac 安装 Vibe Mic 3。先保持暂停监听，保留当前麦克风设置。
+请从 https://github.com/lovin-studio/dji-vibe-mic 给我的 Mac 安装 Vibe Mic 3。先保持暂停监听，保留当前麦克风设置。
 ```
 
 <p align="center"><sub>用 USB 数据线连接 DJI Mic 3 接收器。没有设备也能离线预览和试改快捷键。</sub></p>
 
 <!-- badges:start -->
 <p align="center">
-  <a href="https://github.com/JosssphZhou/dji-vibe-mic/stargazers"><img src="https://img.shields.io/github/stars/JosssphZhou/dji-vibe-mic" alt="GitHub 星标"></a>
-  <a href="https://github.com/lovin-studio/dji-vibe-mic/releases/tag/v0.3.3"><img src="https://img.shields.io/badge/VibeMic-0.3.3-2e86f5" alt="VibeMic 0.3.3"></a>
+  <a href="https://github.com/lovin-studio/dji-vibe-mic/stargazers"><img src="https://img.shields.io/github/stars/lovin-studio/dji-vibe-mic" alt="GitHub 星标"></a>
+  <a href="https://github.com/lovin-studio/dji-vibe-mic/releases/tag/v0.3.9"><img src="https://img.shields.io/badge/VibeMic-0.3.9-2e86f5" alt="VibeMic 0.3.9"></a>
   <img src="https://img.shields.io/badge/macOS-26%2B-26282b" alt="macOS 26 及以上">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-26282b" alt="MIT 许可"></a>
 </p>
 <!-- badges:end -->
 
 <p align="center">
-  <a href="README.md">English</a> | 简体中文 | <a href="https://github.com/lovin-studio/dji-vibe-mic/releases/tag/v0.3.3">版本说明</a> | <a href="TESTING.md">测试方法</a>
+  <a href="README.md">English</a> | 简体中文 | <a href="https://github.com/lovin-studio/dji-vibe-mic/releases/tag/v0.3.9">版本说明</a> | <a href="TESTING.md">测试方法</a>
 </p>
 
 <p align="center">
@@ -60,7 +60,7 @@ Vibe Mic 3 是一个 macOS 菜单栏应用，让你用发射器上的两个按�
 
 ### 在 Mac 上安装
 
-[下载 VibeMic v0.3.3 (.dmg)](https://github.com/lovin-studio/dji-vibe-mic/releases/download/v0.3.3/VibeMic-0.3.3-macOS-arm64.dmg)，双击打开后将 **VibeMic.app** 拖入「应用程序」。适用于 Apple 芯片和 macOS 26 及以上版本，已使用 Developer ID 签名并通过 Apple 公证。
+[下载 VibeMic v0.3.9 (.dmg)](https://github.com/lovin-studio/dji-vibe-mic/releases/download/v0.3.9/VibeMic-0.3.9-macOS-arm64.dmg)，双击打开后将 **VibeMic.app** 拖入「应用程序」。适用于 Apple 芯片和 macOS 26 及以上版本，已使用 Developer ID 签名并通过 Apple 公证。
 
 1. 用 USB 数据线连接一台 DJI Mic 3 接收器（`2ca3:4015`），配对一个发射器。应用打开后默认保持暂停。若旧版 dji-vibe-mic 或 Mic3 Power 仍在运行，新版会等待你自行退出旧版。
 2. 只使用 Fn 时，关闭两个电源键映射即可。要用电源键，请在接收器的发射器设置里开启「按键内录生效」和「按键降噪生效」，关闭循环内录、开机自动内录和低电量自动内录，确认剩余空间充足。应用保留这些选项和振动设置。
@@ -77,7 +77,7 @@ Vibe Mic 3 是一个 macOS 菜单栏应用，让你用发射器上的两个按�
 需要支持 Swift 6.2 和 C++17 的 Xcode 命令行工具。脚本会验证并离线编译随附的 libusb 源码。本地构建使用临时签名。
 
 ```sh
-git clone https://github.com/JosssphZhou/dji-vibe-mic.git
+git clone https://github.com/lovin-studio/dji-vibe-mic.git
 cd dji-vibe-mic
 ./test.sh
 ./build.sh
@@ -89,8 +89,8 @@ open ".build/Vibe Mic 3.app" --args --preview
 
 ## 反馈与致谢
 
-欢迎在 [Issues](https://github.com/JosssphZhou/dji-vibe-mic/issues) 反馈问题。请说明 macOS 版本、固件版本和按键操作，隐去设备序列号、录音和私人消息。
+欢迎在 [Issues](https://github.com/lovin-studio/dji-vibe-mic/issues) 反馈问题。请说明 macOS 版本、固件版本和按键操作，隐去设备序列号、录音和私人消息。
 
-本项目从 [dji-vibe-mic v0.3.3](https://github.com/Misakago/dji-vibe-mic/tree/6e6e709974ea10b351b5349d309ed8d8cd697956) fork，沿用了 USB 输入、焦点保护和快捷键录制逻辑，借助 [SanMurakami/mic3-bridge](https://github.com/SanMurakami/mic3-bridge) 的状态解析实现 Mic 3 电源键映射。这个分支不安装上游的虚拟麦克风。感谢两个项目的作者与贡献者。
+本项目从 [dji-vibe-mic v0.3.9](https://github.com/Misakago/dji-vibe-mic/tree/6e6e709974ea10b351b5349d309ed8d8cd697956) fork，沿用了 USB 输入、焦点保护和快捷键录制逻辑，借助 [SanMurakami/mic3-bridge](https://github.com/SanMurakami/mic3-bridge) 的状态解析实现 Mic 3 电源键映射。这个分支不安装上游的虚拟麦克风。感谢两个项目的作者与贡献者。
 
 <p align="center"><sub>本项目与 DJI 无隶属关系。<a href="LICENSE">MIT 许可</a> | <a href="NOTICE.md">上游来源与第三方许可</a></sub></p>
