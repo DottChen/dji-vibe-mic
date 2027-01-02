@@ -1005,15 +1005,29 @@ struct DailyJournalPane: View {
                 interactive: true)
             }
             .buttonStyle(.plain)
-            .help(lang.text("点击设置说话人名字并记住音色", "Click to name speaker & remember voiceprint"))
+            .help(lang.text("点击命名或校准说话人声纹", "Click to name or calibrate speaker voiceprint"))
             .popover(isPresented: popoverBinding, arrowEdge: .top) {
+              let customName = SpeakerIdentity.customName(for: rawSpk)
               SpeakerNamingPopover(
-                currentLabel: SpeakerIdentity.customName(for: rawSpk) ?? "",
+                currentNamedSpeaker: customName,
+                isManuallyConfirmed: seg.isSpeakerManuallyConfirmed(rawSpk),
                 profiles: journal.voiceprintProfiles,
                 language: lang,
                 onCommit: { newName in
                   journal.assignSpeakerName(
                     newName, toRawSpeaker: rawSpk, inSegment: seg.id, dayKey: manifest.dayKey)
+                  namingTurnTarget = nil
+                },
+                onConfirm: {
+                  if let customName {
+                    journal.confirmSpeakerLabel(
+                      customName, inSegment: seg.id, dayKey: manifest.dayKey)
+                  }
+                  namingTurnTarget = nil
+                },
+                onReject: {
+                  journal.rejectSpeakerLabel(
+                    rawSpk, inSegment: seg.id, dayKey: manifest.dayKey)
                   namingTurnTarget = nil
                 })
             }
@@ -1165,54 +1179,69 @@ struct DailyJournalPane: View {
   }
 }
 
-/// Compact popover anchored to any timeline `SpeakerPill` for naming a speaker and automatically
-/// enrolling/reinforcing their WeSpeaker voiceprint profile.
+/// Compact popover anchored to any timeline `SpeakerPill` for naming, confirming, or correcting
+/// a speaker — feeding every explicit user action back into the continuous calibration engine.
 private struct SpeakerNamingPopover: View {
-  let currentLabel: String
+  let currentNamedSpeaker: String?
+  let isManuallyConfirmed: Bool
   let profiles: [VoiceprintProfile]
   let language: AppLanguage
   let onCommit: (String) -> Void
+  let onConfirm: () -> Void
+  let onReject: () -> Void
 
-  @State private var nameInput: String
+  @State private var nameInput: String = ""
 
-  init(
-    currentLabel: String,
-    profiles: [VoiceprintProfile],
-    language: AppLanguage,
-    onCommit: @escaping (String) -> Void
-  ) {
-    self.currentLabel = currentLabel
-    self.profiles = profiles
-    self.language = language
-    self.onCommit = onCommit
-    _nameInput = State(initialValue: currentLabel)
+  private var otherProfiles: [VoiceprintProfile] {
+    guard let current = currentNamedSpeaker else { return profiles }
+    return profiles.filter { $0.name.caseInsensitiveCompare(current) != .orderedSame }
   }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text(language.text("设置说话人并记住音色", "Name Speaker & Save Voiceprint"))
+      HStack(spacing: 8) {
+        Text(
+          currentNamedSpeaker.map {
+            language.text("校准说话人「\($0)」", "Calibrate \"\($0)\"")
+          } ?? language.text("设置说话人并记住音色", "Name Speaker & Save Voiceprint")
+        )
         .font(.system(size: 12.5, weight: .semibold))
         .foregroundStyle(Studio.white)
+        .lineLimit(1)
+        Spacer(minLength: 0)
+        if currentNamedSpeaker != nil && isManuallyConfirmed {
+          Text(language.text("已确认", "Confirmed"))
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(Studio.green)
+        }
+      }
 
       HStack(spacing: 8) {
         SingleLineTextField(
-          placeholder: language.text("输入名字，如 我 / 张三", "Name, e.g. Me / Alex"),
+          placeholder: currentNamedSpeaker != nil
+            ? language.text("输入正确名字以纠正…", "Enter correct name…")
+            : language.text("输入名字，如 我 / 张三", "Name, e.g. Me / Alex"),
           text: $nameInput,
-          width: 168,
+          width: 180,
+          autoFocus: true,
           onSubmit: submit)
         Button(language.text("保存", "Save"), action: submit)
           .buttonStyle(VibeButtonStyle(prominent: true, height: 28))
           .disabled(nameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
       }
 
-      if !profiles.isEmpty {
+      if !otherProfiles.isEmpty {
         VStack(alignment: .leading, spacing: 8) {
-          Text(language.text("或选择已有声纹", "Or match existing voiceprint"))
-            .font(.system(size: 11))
-            .foregroundStyle(Studio.tertiary)
+          Text(
+            currentNamedSpeaker != nil
+              ? language.text("改为其他已有声纹", "Switch to another voiceprint")
+              : language.text("或选择已有声纹", "Or match existing voiceprint")
+          )
+          .font(.system(size: 11))
+          .foregroundStyle(Studio.tertiary)
           ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-              ForEach(profiles) { profile in
+              ForEach(otherProfiles) { profile in
                 let p = SpeakerPalette.forIndex(profile.colorIndex)
                 Button {
                   onCommit(profile.name)
@@ -1238,17 +1267,53 @@ private struct SpeakerNamingPopover: View {
         }
       }
 
+      if let current = currentNamedSpeaker {
+        HStack(spacing: 8) {
+          if !isManuallyConfirmed {
+            Button {
+              onConfirm()
+            } label: {
+              HStack(spacing: 4) {
+                TablerIcon(glyph: .check, size: 11.5, strokeWidth: 2.2)
+                Text(language.text("确认是「\(current)」", "Confirm \(current)"))
+                  .lineLimit(1)
+              }
+              .foregroundStyle(Studio.green)
+            }
+            .buttonStyle(VibeButtonStyle(height: 24))
+          }
+
+          Button {
+            onReject()
+          } label: {
+            Text(language.text("不是「\(current)」", "Not \(current)"))
+              .foregroundStyle(Studio.amberText)
+              .lineLimit(1)
+          }
+          .buttonStyle(VibeButtonStyle(height: 24))
+          .help(
+            language.text(
+              "标记为误判并重置为未命名，同时避免后续把该声音识别为「\(current)」",
+              "Record negative feedback and unlabel so this voice stops matching \(current)"))
+          Spacer(minLength: 0)
+        }
+      }
+
       Text(
-        language.text(
-          "保存后会记住该说话人音色，后续录音自动复用此名称",
-          "Saves this voiceprint so future recordings reuse this name automatically")
+        currentNamedSpeaker != nil
+          ? language.text(
+            "每次确认或纠正都会持续校准声纹边界，并同步修正相似片段",
+            "Every confirmation or correction refines voiceprint accuracy across history")
+          : language.text(
+            "保存后会记住该说话人音色，后续录音自动复用并持续校准",
+            "Saves this voiceprint so future recordings reuse this name and keep improving")
       )
       .font(.system(size: 11))
       .foregroundStyle(Studio.tertiary)
       .fixedSize(horizontal: false, vertical: true)
     }
     .padding(16)
-    .frame(width: 268)
+    .frame(width: 280)
     .background(Studio.groupFill)
   }
 

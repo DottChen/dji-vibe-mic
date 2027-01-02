@@ -718,11 +718,12 @@ private struct AIPane: View {
         } else {
           Button(
             journal.pipelinePhase == .diarizing
-              ? lang.text("正在匹配历史…", "Matching history…")
+              ? lang.text("正在校准历史…", "Calibrating history…")
               : lang.text("匹配历史记录", "Match History")
           ) {
             journal.scheduleHistoricalVoiceprintBackfill(
-              preferredDayKey: journal.selectedDayKey, enrolledName: nil)
+              preferredDayKey: journal.selectedDayKey, enrolledName: nil,
+              reevaluateAutoLabeled: true)
           }
           .buttonStyle(.plain)
           .font(.system(size: 11, weight: .medium))
@@ -831,6 +832,15 @@ private struct AIPane: View {
               .font(.system(size: 11))
               .foregroundStyle(Studio.amberText)
               .lineLimit(2)
+          } else if profiles.contains(where: \.needsRecalibration) {
+            Text(
+              lang.text(
+                "声纹引擎已升级：请在上方输入同名重录 5 秒，或在时间线上点选一次该说话人完成校准",
+                "Voiceprint engine upgraded: re-record 5s under the same name or confirm one timeline clip to recalibrate")
+            )
+            .font(.system(size: 11))
+            .foregroundStyle(Studio.amberText)
+            .fixedSize(horizontal: false, vertical: true)
           }
         }
         .padding(.horizontal, Studio.cardPadding)
@@ -867,14 +877,30 @@ private struct AIPane: View {
           .font(.system(size: 13, weight: .medium))
           .foregroundStyle(Studio.white)
           .lineLimit(1)
-        Text(
-          lang.text(
-            "\(profile.sampleCount) 段样本",
-            "\(profile.sampleCount) \(profile.sampleCount == 1 ? "sample" : "samples")")
-        )
-        .font(.system(size: 11))
-        .monospacedDigit()
-        .foregroundStyle(Studio.tertiary)
+        if profile.needsRecalibration {
+          StatusPill(text: lang.text("需重新校准", "Recalibrate"), tone: .amber)
+            .help(
+              lang.text(
+                "旧版声纹已暂停自动匹配，重录 5 秒或在时间线上点选确认一次即可升级",
+                "Legacy v1 voiceprint paused — re-record 5s or confirm one timeline clip to upgrade"))
+        } else {
+          let meta: String = {
+            let base = lang.text(
+              "\(profile.sampleCount) 段样本",
+              "\(profile.sampleCount) \(profile.sampleCount == 1 ? "sample" : "samples")")
+            if profile.correctionCount > 0 {
+              return base + lang.text(
+                " · 已校准 \(profile.correctionCount) 次",
+                " · \(profile.correctionCount) calibrated")
+            }
+            return base
+          }()
+          Text(meta)
+            .font(.system(size: 11))
+            .monospacedDigit()
+            .foregroundStyle(Studio.tertiary)
+            .lineLimit(1)
+        }
       }
 
       Spacer(minLength: 8)

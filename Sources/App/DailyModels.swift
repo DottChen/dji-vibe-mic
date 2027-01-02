@@ -764,13 +764,15 @@ nonisolated struct DailySegment: Codable, Equatable, Sendable, Identifiable {
   var mergedDuration: Double
   var transcript: [TranscriptLine]?
   var transcriptError: String?
-  /// Optional 256-dim WeSpeaker voiceprint centroid per speaker key in this segment, enabling
-  /// instant voiceprint enrollment when the user names a speaker directly on the timeline.
+  /// Optional 256-dim WeSpeaker voiceprint centroid per speaker key in this segment (legacy v0.3.7/v0.3.8;
+  /// superseded by compact `<dayKey>/.voiceprints.json` v2 sidecar cache).
   var speakerEmbeddings: [String: [Float]]?
+  /// Speaker names explicitly confirmed or edited by the user in this segment (locked against auto-recalibration).
+  var manualSpeakers: [String]?
 
   enum CodingKeys: String, CodingKey {
     case id, source, sourceDetail, startDate, endDate, rawDuration, voicedDuration
-    case mergedOffset, mergedDuration, transcript, transcriptError, speakerEmbeddings
+    case mergedOffset, mergedDuration, transcript, transcriptError, speakerEmbeddings, manualSpeakers
   }
 
   init(
@@ -785,7 +787,8 @@ nonisolated struct DailySegment: Codable, Equatable, Sendable, Identifiable {
     mergedDuration: Double,
     transcript: [TranscriptLine]?,
     transcriptError: String?,
-    speakerEmbeddings: [String: [Float]]? = nil
+    speakerEmbeddings: [String: [Float]]? = nil,
+    manualSpeakers: [String]? = nil
   ) {
     self.id = id
     self.source = source
@@ -799,6 +802,7 @@ nonisolated struct DailySegment: Codable, Equatable, Sendable, Identifiable {
     self.transcript = transcript
     self.transcriptError = transcriptError
     self.speakerEmbeddings = speakerEmbeddings
+    self.manualSpeakers = manualSpeakers
   }
 
   init(from decoder: Decoder) throws {
@@ -815,6 +819,26 @@ nonisolated struct DailySegment: Codable, Equatable, Sendable, Identifiable {
     transcript = try? c.decodeIfPresent([TranscriptLine].self, forKey: .transcript)
     transcriptError = try? c.decodeIfPresent(String.self, forKey: .transcriptError)
     speakerEmbeddings = try? c.decodeIfPresent([String: [Float]].self, forKey: .speakerEmbeddings)
+    manualSpeakers = try? c.decodeIfPresent([String].self, forKey: .manualSpeakers)
+  }
+
+  /// Normalized lowercase lookup of speaker names locked by explicit user confirmation/editing.
+  var manualSpeakerSet: Set<String> {
+    Set((manualSpeakers ?? []).map { $0.lowercased() })
+  }
+
+  func isSpeakerManuallyConfirmed(_ raw: String?) -> Bool {
+    guard let key = SpeakerIdentity.normalize(raw) else { return false }
+    return manualSpeakerSet.contains(key.lowercased())
+  }
+
+  /// Lowest unused generic speaker key (`spk_1`, `spk_2`, ...) inside this segment.
+  func nextAvailableGenericSpeakerKey(excluding replacing: String? = nil) -> String {
+    let existing = Set(
+      orderedSpeakers.filter { $0 != replacing }.map { $0.lowercased() })
+    var n = 1
+    while existing.contains("spk_\(n)") { n += 1 }
+    return "spk_\(n)"
   }
 
   var isTranscribed: Bool { transcript != nil }

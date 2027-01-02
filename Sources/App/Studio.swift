@@ -246,12 +246,14 @@ private struct AppKitSecretTextField: NSViewRepresentable {
     field.placeholderAttributedString = Self.attributedPlaceholder(placeholder)
     let revealedChanged = field.revealed != revealed
     field.revealed = revealed
+    let textChangedExternally = context.coordinator.lastSyncedText != text
+    context.coordinator.lastSyncedText = text
     if field.currentEditor() == nil {
       if field.rawSecret != text || revealedChanged {
         field.rawSecret = text
         field.syncDisplayedValue()
       }
-    } else if text.isEmpty && !field.rawSecret.isEmpty {
+    } else if textChangedExternally && text.isEmpty && !field.rawSecret.isEmpty {
       field.rawSecret = ""
       field.stringValue = ""
     }
@@ -268,7 +270,11 @@ private struct AppKitSecretTextField: NSViewRepresentable {
 
   final class Coordinator: NSObject, NSTextFieldDelegate {
     var parent: AppKitSecretTextField
-    init(_ parent: AppKitSecretTextField) { self.parent = parent }
+    var lastSyncedText: String
+    init(_ parent: AppKitSecretTextField) {
+      self.parent = parent
+      self.lastSyncedText = parent.text
+    }
 
     func controlTextDidBeginEditing(_ obj: Notification) {
       parent.onFocusChange(true)
@@ -277,6 +283,7 @@ private struct AppKitSecretTextField: NSViewRepresentable {
     func controlTextDidChange(_ obj: Notification) {
       guard let field = obj.object as? KeyEditingTextField else { return }
       field.rawSecret = field.stringValue
+      lastSyncedText = field.rawSecret
       if parent.text != field.rawSecret {
         parent.text = field.rawSecret
       }
@@ -516,12 +523,13 @@ struct SpeakerPalette {
   }
 }
 
-/// Native AppKit single-line text input (supports full macOS ⌘V/⌘C/⌘X/⌘A/Return cleanly inside
-/// ScrollViews and popovers without SwiftUI field-editor glitches).
+/// Native AppKit single-line text input with full CJK IME composition support (never disrupts
+/// marked Pinyin/Japanese/Korean text during SwiftUI re-renders) and full ⌘V/⌘C/⌘X/⌘A/Return.
 struct SingleLineTextField: View {
   let placeholder: String
   @Binding var text: String
   var width: CGFloat? = nil
+  var autoFocus = false
   let onSubmit: () -> Void
 
   @State private var focused = false
@@ -530,11 +538,12 @@ struct SingleLineTextField: View {
     AppKitPlainTextField(
       placeholder: placeholder,
       text: $text,
+      autoFocus: autoFocus,
       onFocusChange: { focused = $0 },
       onSubmit: onSubmit
     )
     .frame(maxWidth: .infinity)
-    .frame(height: 16)
+    .frame(height: 20)
     .padding(.horizontal, 8)
     .frame(width: width, height: 28)
     .background(
@@ -549,13 +558,14 @@ struct SingleLineTextField: View {
 private struct AppKitPlainTextField: NSViewRepresentable {
   let placeholder: String
   @Binding var text: String
+  let autoFocus: Bool
   let onFocusChange: (Bool) -> Void
   let onSubmit: () -> Void
 
   func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-  func makeNSView(context: Context) -> NSTextField {
-    let field = NSTextField()
+  func makeNSView(context: Context) -> IMEFriendlyTextField {
+    let field = IMEFriendlyTextField()
     field.delegate = context.coordinator
     field.isBordered = false
     field.isBezeled = false
@@ -568,7 +578,10 @@ private struct AppKitPlainTextField: NSViewRepresentable {
     field.cell?.isScrollable = true
     field.cell?.wraps = false
     field.lineBreakMode = .byTruncatingTail
+    field.wantsLayer = true
+    field.clipsToBounds = true
     field.stringValue = text
+    field.autoFocusOnAttach = autoFocus
     field.placeholderAttributedString = NSAttributedString(
       string: placeholder,
       attributes: [
@@ -578,37 +591,109 @@ private struct AppKitPlainTextField: NSViewRepresentable {
     return field
   }
 
-  func updateNSView(_ field: NSTextField, context: Context) {
+  func updateNSView(_ field: IMEFriendlyTextField, context: Context) {
     context.coordinator.parent = self
-    if field.currentEditor() == nil && field.stringValue != text {
+    let textChangedExternally = context.coordinator.lastSyncedText != text
+    context.coordinator.lastSyncedText = text
+
+    // Never touch `stringValue` while CJK IME is actively composing marked text (e.g. Pinyin
+    // candidates during live waveform re-renders), or when the user is actively typing and the
+    // SwiftUI binding has not changed externally.
+    if let editor = field.currentEditor() as? NSTextView {
+      if editor.hasMarkedText() { return }
+      if textChangedExternally && field.stringValue != text {
+        field.stringValue = text
+      }
+    } else if field.stringValue != text {
       field.stringValue = text
-    } else if text.isEmpty && !field.stringValue.isEmpty {
-      field.stringValue = ""
     }
   }
 
   final class Coordinator: NSObject, NSTextFieldDelegate {
     var parent: AppKitPlainTextField
-    init(_ parent: AppKitPlainTextField) { self.parent = parent }
+    var lastSyncedText: String
 
-    func controlTextDidBeginEditing(_ obj: Notification) { parent.onFocusChange(true) }
+    init(_ parent: AppKitPlainTextField) {
+      self.parent = parent
+      self.lastSyncedText = parent.text
+    }
+
+    func controlTextDidBeginEditing(_ obj: Notification) {
+      parent.onFocusChange(true)
+    }
 
     func controlTextDidChange(_ obj: Notification) {
       guard let field = obj.object as? NSTextField else { return }
-      if parent.text != field.stringValue { parent.text = field.stringValue }
+      // Defer SwiftUI binding writes while IME has unmarked/marked composition text so the Pinyin
+      // candidate window is never interrupted by a parent view re-render.
+      if let editor = field.currentEditor() as? NSTextView, editor.hasMarkedText() {
+        return
+      }
+      let value = field.stringValue
+      lastSyncedText = value
+      if parent.text != value {
+        parent.text = value
+      }
     }
 
-    func controlTextDidEndEditing(_ obj: Notification) { parent.onFocusChange(false) }
+    func controlTextDidEndEditing(_ obj: Notification) {
+      parent.onFocusChange(false)
+      if let field = obj.object as? NSTextField {
+        let value = field.stringValue
+        lastSyncedText = value
+        if parent.text != value {
+          parent.text = value
+        }
+      }
+    }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector)
       -> Bool
     {
       if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+        // Let CJK IME handle Return while composing marked text (confirming Pinyin/English).
+        if textView.hasMarkedText() { return false }
+        let value = textView.string
+        lastSyncedText = value
+        if parent.text != value {
+          parent.text = value
+        }
         control.window?.makeFirstResponder(nil)
         parent.onSubmit()
         return true
       }
       return false
+    }
+  }
+}
+
+private final class IMEFriendlyTextField: NSTextField {
+  var autoFocusOnAttach = false
+  private var didAutoFocus = false
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    if autoFocusOnAttach && !didAutoFocus, let window {
+      didAutoFocus = true
+      DispatchQueue.main.async { [weak self, weak window] in
+        guard let self, let window, self.window === window else { return }
+        window.makeFirstResponder(self)
+      }
+    }
+  }
+
+  override func becomeFirstResponder() -> Bool {
+    let ok = super.becomeFirstResponder()
+    if ok, let editor = currentEditor() as? NSTextView {
+      editor.insertionPointColor = NSColor(srgbRed: 0.361, green: 0.643, blue: 1.0, alpha: 1)
+    }
+    return ok
+  }
+
+  override func layout() {
+    super.layout()
+    for sub in subviews where sub.frame != bounds {
+      sub.frame = bounds
     }
   }
 }

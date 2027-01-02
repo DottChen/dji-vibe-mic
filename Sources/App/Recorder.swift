@@ -38,6 +38,8 @@ struct ShortcutRecorder: NSViewRepresentable {
     }
     private static let doubleTapWindow: TimeInterval = 0.42
     private var monitor: Any?
+    private var cgTap: CFMachPort?
+    private var cgRunLoopSource: CFRunLoopSource?
     private var heldSided: SidedModifiers = []
     private var peakSided: SidedModifiers = []
     private var chordAborted = false
@@ -45,6 +47,14 @@ struct ShortcutRecorder: NSViewRepresentable {
     private var doubleTapCandidate: CGKeyCode?
     private enum Issue { case missingModifier, conflict }
     private var issue: Issue?
+
+    private var isRecording: Bool { monitor != nil || cgTap != nil }
+
+    deinit {
+      MainActor.assumeIsolated {
+        tearDownMonitors()
+      }
+    }
 
     override var acceptsFirstResponder: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: 196, height: 30) }
@@ -57,8 +67,7 @@ struct ShortcutRecorder: NSViewRepresentable {
 
     override func draw(_ dirtyRect: NSRect) {
       guard let config else { return }
-      let recording = monitor != nil
-      if recording {
+      if isRecording {
         drawRecordingState()
       } else {
         drawKeycapBlocks(config.shortcut.keycaps(in: config.language), lit: config.lit)
@@ -181,7 +190,7 @@ struct ShortcutRecorder: NSViewRepresentable {
     func updateLabel() {
       guard let config else { return }
       let language = config.language
-      if monitor != nil {
+      if isRecording {
         if let issue {
           title =
             switch issue {
@@ -231,15 +240,53 @@ struct ShortcutRecorder: NSViewRepresentable {
     }
 
     @objc func toggleRecording() {
-      if monitor != nil {
+      if isRecording {
         stop()
         return
       }
       guard let window, window.isKeyWindow, window.makeFirstResponder(self) else { return }
-      monitor = NSEvent.addLocalMonitorForEvents(
-        matching: [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]
-      ) { [weak self] event in
-        guard let self, self.monitor != nil else { return event }
+
+      // Install a head-insert CGEventTap (trying .cghidEventTap first so macOS WindowServer symbolic
+      // hotkeys like ⌘Space Spotlight & ⌃Space Input Switcher cannot swallow Space before we see it,
+      // then falling back to .cgSessionEventTap and finally NSEvent local monitor).
+      let mask =
+        (CGEventMask(1) << CGEventType.keyDown.rawValue)
+        | (CGEventMask(1) << CGEventType.keyUp.rawValue)
+        | (CGEventMask(1) << CGEventType.flagsChanged.rawValue)
+      let userInfo = Unmanaged.passUnretained(self).toOpaque()
+      let tapLocations: [CGEventTapLocation] = [.cghidEventTap, .cgSessionEventTap]
+      for location in tapLocations {
+        if let tap = CGEvent.tapCreate(
+          tap: location,
+          place: .headInsertEventTap,
+          options: .defaultTap,
+          eventsOfInterest: mask,
+          callback: { _, type, event, refcon in
+            guard let refcon else { return Unmanaged.passUnretained(event) }
+            let button = Unmanaged<RecorderButton>.fromOpaque(refcon).takeUnretainedValue()
+            return MainActor.assumeIsolated {
+              button.handleTapEvent(type: type, event: event)
+            }
+          },
+          userInfo: userInfo)
+        {
+          let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+          CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+          CGEvent.tapEnable(tap: tap, enable: true)
+          cgTap = tap
+          cgRunLoopSource = source
+          break
+        }
+      }
+
+      // When CGEventTap is active, the local monitor only watches mouse clicks to cancel on click-away.
+      // When CGEventTap is unavailable (e.g. before Accessibility permission), it captures keys too.
+      let localMask: NSEvent.EventTypeMask =
+        cgTap != nil
+        ? [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        : [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+      monitor = NSEvent.addLocalMonitorForEvents(matching: localMask) { [weak self] event in
+        guard let self, self.isRecording else { return event }
         guard let window = self.window, window.isKeyWindow,
           window.firstResponder === self, event.window === window
         else {
@@ -257,12 +304,36 @@ struct ShortcutRecorder: NSViewRepresentable {
         }
         return event
       }
-      guard monitor != nil else { return }
+      guard isRecording else { return }
       NotificationCenter.default.addObserver(
         self, selector: #selector(windowResigned(_:)), name: NSWindow.didResignKeyNotification,
         object: window)
       updateLabel()
       config?.onRecording(true)
+    }
+
+    private func handleTapEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+      if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+        if let tap = cgTap { CGEvent.tapEnable(tap: tap, enable: true) }
+        return Unmanaged.passUnretained(event)
+      }
+      guard let window, window.isKeyWindow, window.firstResponder === self else {
+        stop()
+        return Unmanaged.passUnretained(event)
+      }
+      if type == .keyUp {
+        // Swallow keyUp while actively recording so captured combos (e.g. ⌃Space / ⌘Space / fn+Space)
+        // never leak an orphaned Space keyUp to macOS or foreground apps.
+        return nil
+      }
+      guard type == .keyDown || type == .flagsChanged else {
+        return Unmanaged.passUnretained(event)
+      }
+      let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
+      let rawFlags = event.flags.rawValue
+      let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+      recordRaw(isKeyDown: type == .keyDown, keyCode: keyCode, rawFlags: rawFlags, isRepeat: isRepeat)
+      return nil
     }
 
     override func resignFirstResponder() -> Bool {
@@ -273,12 +344,27 @@ struct ShortcutRecorder: NSViewRepresentable {
 
     @objc private func windowResigned(_ notification: Notification) { stop() }
 
-    func stop(clearFocus: Bool = true) {
-      guard let monitor else { return }
-      NSEvent.removeMonitor(monitor)
+    private func tearDownMonitors() {
+      if let tap = cgTap {
+        CGEvent.tapEnable(tap: tap, enable: false)
+        if let source = cgRunLoopSource {
+          CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        }
+        CFMachPortInvalidate(tap)
+      }
+      cgRunLoopSource = nil
+      cgTap = nil
+      if let monitor {
+        NSEvent.removeMonitor(monitor)
+      }
+      monitor = nil
       NotificationCenter.default.removeObserver(
         self, name: NSWindow.didResignKeyNotification, object: nil)
-      self.monitor = nil
+    }
+
+    func stop(clearFocus: Bool = true) {
+      guard isRecording else { return }
+      tearDownMonitors()
       cancelPendingTap()
       doubleTapCandidate = nil
       heldSided = []
@@ -296,7 +382,7 @@ struct ShortcutRecorder: NSViewRepresentable {
       cancelPendingTap()
       let item = DispatchWorkItem { [weak self] in
         MainActor.assumeIsolated {
-          guard let self, self.monitor != nil, self.pendingTap?.key == key else { return }
+          guard let self, self.isRecording, self.pendingTap?.key == key else { return }
           self.pendingTap = nil
           self.commit(shortcut)
         }
@@ -319,12 +405,20 @@ struct ShortcutRecorder: NSViewRepresentable {
     }
 
     private func record(_ event: NSEvent) {
-      let rawFlags = rawEventFlags(from: event)
-      let key = event.keyCode
+      recordRaw(
+        isKeyDown: event.type == .keyDown,
+        keyCode: event.keyCode,
+        rawFlags: rawEventFlags(from: event),
+        isRepeat: event.type == .keyDown ? event.isARepeat : false)
+    }
+
+    private func recordRaw(
+      isKeyDown: Bool, keyCode key: CGKeyCode, rawFlags: UInt64, isRepeat: Bool
+    ) {
       issue = nil
 
-      if event.type == .keyDown {
-        guard !event.isARepeat else { return }
+      if isKeyDown {
+        guard !isRepeat else { return }
 
         // Combine physically tracked left/right modifiers with any modifiers already held before click.
         var activeSided = heldSided

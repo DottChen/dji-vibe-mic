@@ -22,6 +22,23 @@ nonisolated struct DiarizationOutput: Equatable, Sendable {
   let spans: [DiarizedSpan]
   /// Weighted L2-normalized 256-dim WeSpeaker embedding per speaker label (`spk_1`, `spk_2`, ...).
   let speakerEmbeddings: [String: [Float]]
+  /// Active speech seconds backing each speaker embedding (for short-clip threshold calibration).
+  let speakerActiveSeconds: [String: Double]
+
+  init(
+    spans: [DiarizedSpan],
+    speakerEmbeddings: [String: [Float]],
+    speakerActiveSeconds: [String: Double] = [:]
+  ) {
+    self.spans = spans
+    self.speakerEmbeddings = speakerEmbeddings
+    self.speakerActiveSeconds = speakerActiveSeconds
+  }
+}
+
+nonisolated struct ExtractedVoiceprint: Equatable, Sendable {
+  let embedding: [Float]
+  let activeSeconds: Double
 }
 
 nonisolated enum LocalDiarizerError: LocalizedError, Sendable {
@@ -88,9 +105,17 @@ actor LocalSpeakerDiarizer {
   private static let frameStepSeconds: Double = 10.0 / 589.0
   private static let minActiveCleanFrames: Int = 14  // ~0.24s clean single-speaker speech
 
-  /// Cosine distance threshold (1 - cosSim) for merging embeddings into the same speaker.
-  /// Calibrated for WeSpeaker VoxCeleb ResNet34-LM 256-d L2-normalized embeddings.
-  static let defaultCosineDistanceThreshold: Float = 0.56
+  /// Minimum active speech required for reliable automatic voiceprint matching (~0.85s @ 16 kHz).
+  /// Very short utterances ("嗯", "好的") have high WeSpeaker variance and stay generic to prevent
+  /// false attribution to an existing speaker profile.
+  static let minActiveSamplesForMatching: Int = 13_600
+
+  /// Minimum active speech allowed when the user explicitly confirms/enrolls a clip (~0.50s @ 16 kHz).
+  static let minActiveSamplesForManualEnrollment: Int = 8_000
+
+  /// Cosine distance threshold (1 - cosSim) for merging embeddings into the same speaker within a clip.
+  /// Calibrated on active-speech tiled WeSpeaker v2 embeddings (same speaker: 0.10–0.28, different: 0.40–0.98).
+  static let defaultCosineDistanceThreshold: Float = 0.42
 
   private static let powerset: [[Int]] = [
     [],
@@ -278,66 +303,143 @@ actor LocalSpeakerDiarizer {
     profiles: [VoiceprintProfile],
     cosineThreshold: Float = defaultCosineDistanceThreshold,
     onProgress: (@Sendable (Double) -> Void)? = nil
-  ) async throws -> (lines: [TranscriptLine], speakerEmbeddings: [String: [Float]]) {
+  ) async throws -> (lines: [TranscriptLine], speakerEmbeddings: [String: CachedSpeakerEmbedding]) {
     guard !lines.isEmpty else { return (lines, [:]) }
     let output = try await diarizeDetailed(
       audioURL: audioURL, cosineThreshold: cosineThreshold, onProgress: onProgress)
     guard !output.spans.isEmpty else { return (lines, [:]) }
-
-    let aligned = Self.alignSpeakersWithMapping(lines: lines, spans: output.spans)
-    var canonicalEmbeddings: [String: [Float]] = [:]
-    for (rawSpk, canonicalSpk) in aligned.speakerMap {
-      if let emb = output.speakerEmbeddings[rawSpk] {
-        canonicalEmbeddings[canonicalSpk] = emb
-      }
-    }
-
-    guard !profiles.isEmpty, !canonicalEmbeddings.isEmpty else {
-      return (aligned.lines, canonicalEmbeddings)
-    }
-
-    let matched = VoiceprintStore.matchClusterEmbeddings(canonicalEmbeddings, profiles: profiles)
-    guard !matched.isEmpty else {
-      return (aligned.lines, canonicalEmbeddings)
-    }
-
-    let renamedLines = aligned.lines.map { line -> TranscriptLine in
-      if let spk = line.speaker, let profile = matched[spk] {
-        return TranscriptLine(
-          startOffset: line.startOffset, endOffset: line.endOffset,
-          wallClock: line.wallClock, text: line.text, speaker: profile.name)
-      }
-      return line
-    }
-    var remappedEmbeddings: [String: [Float]] = [:]
-    for (spk, emb) in canonicalEmbeddings {
-      let key = matched[spk]?.name ?? spk
-      remappedEmbeddings[key] = emb
-    }
-    return (renamedLines, remappedEmbeddings)
+    return Self.applyPrecomputedDiarization(output, to: lines, profiles: profiles)
   }
 
-  /// Extracts a single 256-dim L2-normalized WeSpeaker voiceprint embedding from an audio file
-  /// (optionally restricted to specific `[start, end]` speech intervals in seconds).
-  func extractSingleSpeakerEmbedding(
+  /// Extracts a single 256-dim L2-normalized WeSpeaker v2 voiceprint embedding (plus active speech
+  /// seconds) from an audio file, optionally restricted to specific `[start, end]` intervals.
+  func extractSingleSpeakerVoiceprint(
     audioURL: URL,
     timeRanges: [(start: Double, end: Double)]? = nil,
+    minActiveSamples: Int = minActiveSamplesForManualEnrollment,
     onProgress: (@Sendable (Double) -> Void)? = nil
-  ) async throws -> [Float]? {
+  ) async throws -> ExtractedVoiceprint? {
     try await ensureModelsLoaded(onProgress: onProgress)
-    let allSamples = try Self.loadMono16kFloat(from: audioURL)
-    return try extractEmbedding(fromSamples: allSamples, timeRanges: timeRanges)
-  }
-
-  /// Extracts a 256-dim L2-normalized WeSpeaker embedding directly from 16 kHz mono samples in RAM.
-  private func extractEmbedding(
-    fromSamples allSamples: [Float],
-    timeRanges: [(start: Double, end: Double)]? = nil
-  ) throws -> [Float]? {
     guard let embModel = embeddingModel else {
       throw LocalDiarizerError.invalidModelOutput("Embedding model failed to load")
     }
-    let samples: [Float]
+    let allSamples = try Self.loadMono16kFloat(from: audioURL)
+    return try Self.extractVoiceprint(
+      fromSamples: allSamples,
+      timeRanges: timeRanges,
+      embModel: embModel,
+      minActiveSamples: minActiveSamples)
+  }
+
+  /// Convenience wrapper returning only the 256-dim embedding vector.
+  func extractSingleSpeakerEmbedding(
+    audioURL: URL,
+    timeRanges: [(start: Double, end: Double)]? = nil,
+    minActiveSamples: Int = minActiveSamplesForManualEnrollment,
+    onProgress: (@Sendable (Double) -> Void)? = nil
+  ) async throws -> [Float]? {
+    try await extractSingleSpeakerVoiceprint(
+      audioURL: audioURL,
+      timeRanges: timeRanges,
+      minActiveSamples: minActiveSamples,
+      onProgress: onProgress
+    )?.embedding
+  }
+
+  /// Extracts active speech frames using an adaptive energy floor with ±40ms hangover so digital
+  /// silence cushions (`VoiceTrimmer` padding), pauses, and steady room noise never dilute WeSpeaker.
+  static func extractActiveSpeech(_ samples: [Float]) -> [Float] {
+    let frameLen = 320  // 20ms @ 16 kHz
+    guard samples.count >= frameLen else { return samples }
+    let nFrames = samples.count / frameLen
+    var rms = [Float](repeating: 0, count: nFrames)
+    samples.withUnsafeBufferPointer { buf in
+      guard let base = buf.baseAddress else { return }
+      for f in 0..<nFrames {
+        var sumSq: Float = 0
+        vDSP_svesq(base.advanced(by: f * frameLen), 1, &sumSq, vDSP_Length(frameLen))
+        rms[f] = sqrt(sumSq / Float(frameLen))
+      }
+    }
+    let sorted = rms.sorted()
+    let p15 = sorted[min(nFrames - 1, Int(Double(nFrames) * 0.15))]
+    let p90 = sorted[min(nFrames - 1, Int(Double(nFrames) * 0.90))]
+    guard p90 > 0.003 else { return [] }
+    let thresh = max(0.006, max(p15 * 2.2, p90 * 0.16))
+    var active = [Bool](repeating: false, count: nFrames)
+    for f in 0..<nFrames where rms[f] >= thresh {
+      let lo = max(0, f - 2)
+      let hi = min(nFrames - 1, f + 2)
+      for k in lo...hi { active[k] = true }
+    }
+    var out: [Float] = []
+    out.reserveCapacity(samples.count)
+    for f in 0..<nFrames where active[f] {
+      let start = f * frameLen
+      out.append(contentsOf: samples[start..<(start + frameLen)])
+    }
+    return out
+  }
+
+  /// Normalizes active speech loudness to -22 dBFS (`RMS = 0.08`) so lapel mic gain, distance, and
+  /// system audio playback volume produce consistent WeSpeaker embeddings.
+  static func rmsNormalize(_ samples: [Float], targetRMS: Float = 0.08) -> [Float] {
+    guard !samples.isEmpty else { return samples }
+    var sumSq: Float = 0
+    vDSP_svesq(samples, 1, &sumSq, vDSP_Length(samples.count))
+    let rms = sqrt(sumSq / Float(samples.count))
+    guard rms > 1e-5 else { return samples }
+    let gain = min(15.0, max(0.1, targetRMS / rms))
+    var out = [Float](repeating: 0, count: samples.count)
+    var g = gain
+    vDSP_vsmul(samples, 1, &g, &out, 1, vDSP_Length(samples.count))
+    var lo: Float = -0.98
+    var hi: Float = 0.98
+    vDSP_vclip(out, 1, &lo, &hi, &out, 1, vDSP_Length(out.count))
+    return out
+  }
+
+  /// Fills the fixed 10.0s (`160,000`-sample) WeSpeaker CoreML input window by cleanly tiling
+  /// active speech with a 10ms linear crossfade at repeat boundaries.
+  ///
+  /// CRITICAL: `wespeaker_v2.mlmodelc` performs utterance-level mean normalization (CMVN) across
+  /// ALL 998 fbank frames (`log(mel + eps)`). Zero-padding short clips creates hundreds of `-16`
+  /// frames that corrupt the utterance mean and collapse different short clips onto the same vector.
+  /// Tiling active speech keeps global CMVN 100% faithful to real speech at any clip duration.
+  static func tileToWindow(_ src: [Float], windowCount: Int = windowSamples) -> [Float] {
+    guard !src.isEmpty else { return [Float](repeating: 0, count: windowCount) }
+    if src.count >= windowCount { return Array(src.prefix(windowCount)) }
+    var buf = [Float](repeating: 0, count: windowCount)
+    let fade = min(160, src.count / 8)  // 10ms smooth crossfade
+    var pos = 0
+    var rep = 0
+    while pos < windowCount {
+      let take = min(src.count, windowCount - pos)
+      for i in 0..<take {
+        var s = src[i]
+        if rep > 0 && i < fade {
+          let a = Float(i) / Float(max(1, fade))
+          let prevIdx = src.count - fade + i
+          s = src[prevIdx] * (1.0 - a) + s * a
+        }
+        buf[pos + i] = s
+      }
+      pos += take
+      rep += 1
+    }
+    return buf
+  }
+
+  /// Thread-safe pure WeSpeaker v2 voiceprint extractor operating directly on 16 kHz mono samples.
+  /// Strips silence via adaptive VAD, RMS-normalizes loudness, tiles each <= 10s speech chunk to
+  /// avoid global CMVN zero-padding corruption, and averages up to 3 chunks (30s active speech).
+  private static func extractVoiceprint(
+    fromSamples allSamples: [Float],
+    timeRanges: [(start: Double, end: Double)]? = nil,
+    embModel: MLModel,
+    minActiveSamples: Int = minActiveSamplesForMatching
+  ) throws -> ExtractedVoiceprint? {
+    let rawSlice: [Float]
     if let ranges = timeRanges, !ranges.isEmpty {
       var collected: [Float] = []
       for r in ranges {
@@ -347,37 +449,37 @@ actor LocalSpeakerDiarizer {
           collected.append(contentsOf: allSamples[s..<e])
         }
       }
-      samples = collected.count >= 4_000 ? collected : allSamples
+      rawSlice = collected.count >= 4_000 ? collected : allSamples
     } else {
-      samples = allSamples
+      rawSlice = allSamples
     }
-    guard samples.count >= 4_000 else { return nil }
+    guard rawSlice.count >= 4_000 else { return nil }
 
-    // Process up to 3 chunks of 10s (max 30s) and weight-average their WeSpeaker embeddings.
+    let active = Self.extractActiveSpeech(rawSlice)
+    let activeSamples = active.count >= 4_000 ? active : []
+    guard activeSamples.count >= max(4_000, minActiveSamples) else { return nil }
+    let activeSeconds = Double(activeSamples.count) / Self.sampleRate
+
+    let normalized = Self.rmsNormalize(activeSamples)
+    let fullMasks = Array(
+      repeating: [Float](repeating: 1.0, count: Self.numFrames),
+      count: Self.numLocalSpeakers)
+
+    // Process up to 3 chunks of 10s active speech (max 30s) and weight-average their L2 embeddings.
     var accum: [Float]?
     var totalWeight: Float = 0
     var cursor = 0
     var chunks = 0
-    while cursor < samples.count && chunks < 3 {
-      let end = min(samples.count, cursor + Self.windowSamples)
+    while cursor < normalized.count && chunks < 3 {
+      let end = min(normalized.count, cursor + Self.windowSamples)
       let validCount = end - cursor
-      if validCount < 4_000 { break }
-      var padded = [Float](repeating: 0, count: Self.windowSamples)
-      samples.withUnsafeBufferPointer { src in
-        padded.withUnsafeMutableBufferPointer { dst in
-          dst.baseAddress!.update(from: src.baseAddress!.advanced(by: cursor), count: validCount)
-        }
-      }
-      let validFrames = min(
-        Self.numFrames,
-        max(1, Int(ceil(Double(validCount) / Self.sampleRate / Self.frameStepSeconds))))
-      var masks = Array(
-        repeating: [Float](repeating: 0, count: Self.numFrames),
-        count: Self.numLocalSpeakers)
-      for f in 0..<validFrames { masks[0][f] = 1.0 }
-      let embs = try runEmbedding(chunk: padded, masks: masks, model: embModel)
+      // Skip tiny tail fragments (< 1.5s) once we already have a full 10s chunk.
+      if chunks > 0 && validCount < 24_000 { break }
+      let slice = Array(normalized[cursor..<end])
+      let tiled = Self.tileToWindow(slice, windowCount: Self.windowSamples)
+      let embs = try Self.runEmbeddingStatic(chunk: tiled, masks: fullMasks, model: embModel)
       if let norm = Self.l2Normalize(embs[0]) {
-        let w = Float(validFrames)
+        let w = Float(validCount)
         if var cur = accum {
           for d in 0..<cur.count { cur[d] += norm[d] * w }
           accum = cur
@@ -389,115 +491,180 @@ actor LocalSpeakerDiarizer {
       cursor += Self.windowSamples
       chunks += 1
     }
-    guard let summed = accum, totalWeight > 0 else { return nil }
-    return Self.l2Normalize(summed)
+    guard let summed = accum, totalWeight > 0, let finalVec = Self.l2Normalize(summed) else {
+      return nil
+    }
+    return ExtractedVoiceprint(embedding: finalVec, activeSeconds: activeSeconds)
   }
 
-  /// Fast zero-temp-file batch extractor for historical backfill: opens `<dayKey>-merged.m4a` once,
-  /// seeks directly to each uncached segment's `[mergedOffset, mergedOffset + mergedDuration]`,
-  /// and computes 256-dim WeSpeaker embeddings on ANE for every missing generic or untagged speaker.
+  /// Parallel 4-worker ANE batch extractor for historical backfill & re-calibration: opens independent
+  /// `AVAudioFile` handles per worker, runs thread-safe `MLModel.prediction` concurrently (~140 segs/sec
+  /// on Apple Silicon ANE), and streams progressive batches via `onBatch` so the timeline updates live.
   func extractMissingDayEmbeddings(
     mergedAudioURL: URL,
     segments: [DailySegment],
-    onProgress: (@Sendable (Double) -> Void)? = nil
-  ) async throws -> [String: [String: [Float]]] {
+    existingCache: [String: [String: CachedSpeakerEmbedding]] = [:],
+    includeAutoLabeled: Bool = true,
+    batchSize: Int = 24,
+    onProgress: (@Sendable (Double) -> Void)? = nil,
+    onBatch: (@Sendable ([String: [String: CachedSpeakerEmbedding]]) async -> Void)? = nil
+  ) async throws -> [String: [String: CachedSpeakerEmbedding]] {
     guard FileManager.default.fileExists(atPath: mergedAudioURL.path) else { return [:] }
 
-    // Determine which segments actually need audio-level WeSpeaker extraction.
-    struct WorkItem {
+    struct WorkItem: Sendable {
       let segment: DailySegment
-      let missingGenericKeys: [String]
+      let missingSpeakerKeys: [String]
       let untaggedWholeClip: Bool
     }
     var work: [WorkItem] = []
     for seg in segments {
-      guard !seg.fullText.isEmpty, seg.mergedDuration >= 0.35 else { continue }
-      let cached = seg.speakerEmbeddings ?? [:]
+      guard !seg.fullText.isEmpty, seg.mergedDuration >= 0.85 else { continue }
+      let cached = existingCache[seg.id] ?? [:]
       if seg.hasSpeakers {
-        let missing = seg.orderedSpeakers.filter {
-          SpeakerIdentity.customName(for: $0) == nil && cached[$0] == nil
+        let missing = seg.orderedSpeakers.filter { spk in
+          guard cached[spk] == nil else { return false }
+          if SpeakerIdentity.customName(for: spk) == nil { return true }
+          // Also extract clean v2 embeddings for auto-labeled speakers not locked by user confirmation
+          // so calibration feedback can automatically correct previously mislabeled segments.
+          return includeAutoLabeled && !seg.isSpeakerManuallyConfirmed(spk)
         }
         if !missing.isEmpty {
-          work.append(WorkItem(segment: seg, missingGenericKeys: missing, untaggedWholeClip: false))
+          work.append(WorkItem(segment: seg, missingSpeakerKeys: missing, untaggedWholeClip: false))
         }
-      } else if cached.isEmpty && seg.mergedDuration <= 60.0 {
-        work.append(WorkItem(segment: seg, missingGenericKeys: [], untaggedWholeClip: true))
+      } else if cached.isEmpty && seg.mergedDuration <= 45.0 {
+        work.append(WorkItem(segment: seg, missingSpeakerKeys: [], untaggedWholeClip: true))
       }
     }
     guard !work.isEmpty else { return [:] }
 
     try await ensureModelsLoaded(onProgress: onProgress)
-    let file = try AVAudioFile(forReading: mergedAudioURL)
-    let srcFormat = file.processingFormat
-    guard srcFormat.sampleRate > 0 else { return [:] }
-    guard
-      let targetFormat = AVAudioFormat(
-        commonFormat: .pcmFormatFloat32, sampleRate: Self.sampleRate, channels: 1, interleaved: false)
-    else { return [:] }
-    let monoSrc = AVAudioFormat(
-      commonFormat: .pcmFormatFloat32, sampleRate: srcFormat.sampleRate, channels: 1,
-      interleaved: false)!
-    let converter =
-      srcFormat.sampleRate == Self.sampleRate
-      ? nil : AVAudioConverter(from: monoSrc, to: targetFormat)
+    guard let embModel = embeddingModel else { return [:] }
 
-    var result: [String: [String: [Float]]] = [:]
-    for item in work {
-      let seg = item.segment
-      guard
-        let segSamples = try? Self.loadMono16kSlice(
-          from: file,
-          startSeconds: seg.mergedOffset,
-          durationSeconds: seg.mergedDuration,
-          converter: converter,
-          targetFormat: targetFormat),
-        segSamples.count >= 4_000
-      else { continue }
+    // Run outside actor isolation across 4 parallel workers (each with its own AVAudioFile handle)
+    // so CoreML ANE executes at peak ~140 segments/sec throughput.
+    nonisolated(unsafe) let sharedModel = embModel
+    let workerCount = min(4, max(1, work.count))
+    let chunkSize = max(workerCount, batchSize)
+    var allResults: [String: [String: CachedSpeakerEmbedding]] = [:]
+    allResults.reserveCapacity(work.count)
 
-      var segMap: [String: [Float]] = [:]
-      if item.untaggedWholeClip {
-        if let emb = try? extractEmbedding(fromSamples: segSamples, timeRanges: nil) {
-          segMap["spk_1"] = emb
-        }
-      } else {
-        let lines = seg.transcript ?? []
-        for spkKey in item.missingGenericKeys {
-          var ranges: [(start: Double, end: Double)] = []
-          for (i, line) in lines.enumerated() {
-            guard SpeakerIdentity.normalize(line.speaker) == spkKey else { continue }
-            let start = max(0, line.startOffset)
-            let end: Double = {
-              if line.endOffset > start + 0.05 { return line.endOffset }
-              if i + 1 < lines.count, lines[i + 1].startOffset > start + 0.05 {
-                return lines[i + 1].startOffset
+    var batchStart = 0
+    while batchStart < work.count {
+      let batchEnd = min(work.count, batchStart + chunkSize)
+      let slice = Array(work[batchStart..<batchEnd])
+      let activeWorkers = min(workerCount, slice.count)
+
+      let batchMap: [String: [String: CachedSpeakerEmbedding]] = await withTaskGroup(
+        of: [String: [String: CachedSpeakerEmbedding]].self
+      ) { group in
+        for wIdx in 0..<activeWorkers {
+          let workerItems = stride(from: wIdx, to: slice.count, by: activeWorkers).map { slice[$0] }
+          group.addTask {
+            guard let file = try? AVAudioFile(forReading: mergedAudioURL) else { return [:] }
+            let srcFormat = file.processingFormat
+            guard srcFormat.sampleRate > 0,
+              let targetFormat = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32, sampleRate: Self.sampleRate, channels: 1,
+                interleaved: false)
+            else { return [:] }
+            let monoSrc = AVAudioFormat(
+              commonFormat: .pcmFormatFloat32, sampleRate: srcFormat.sampleRate, channels: 1,
+              interleaved: false)!
+            let converter =
+              srcFormat.sampleRate == Self.sampleRate
+              ? nil : AVAudioConverter(from: monoSrc, to: targetFormat)
+
+            var localOut: [String: [String: CachedSpeakerEmbedding]] = [:]
+            for item in workerItems {
+              let seg = item.segment
+              guard
+                let segSamples = try? Self.loadMono16kSlice(
+                  from: file,
+                  startSeconds: seg.mergedOffset,
+                  durationSeconds: seg.mergedDuration,
+                  converter: converter,
+                  targetFormat: targetFormat),
+                segSamples.count >= Self.minActiveSamplesForManualEnrollment
+              else { continue }
+
+              var segMap: [String: CachedSpeakerEmbedding] = [:]
+              if item.untaggedWholeClip {
+                if let vp = try? Self.extractVoiceprint(
+                  fromSamples: segSamples,
+                  timeRanges: nil,
+                  embModel: sharedModel,
+                  minActiveSamples: Self.minActiveSamplesForMatching)
+                {
+                  segMap["spk_1"] = CachedSpeakerEmbedding(
+                    embedding: vp.embedding, activeSeconds: vp.activeSeconds)
+                }
+              } else {
+                let lines = seg.transcript ?? []
+                for spkKey in item.missingSpeakerKeys {
+                  var ranges: [(start: Double, end: Double)] = []
+                  for (i, line) in lines.enumerated() {
+                    guard SpeakerIdentity.normalize(line.speaker) == spkKey else { continue }
+                    let start = max(0, line.startOffset)
+                    let end: Double = {
+                      if line.endOffset > start + 0.05 { return line.endOffset }
+                      if i + 1 < lines.count, lines[i + 1].startOffset > start + 0.05 {
+                        return lines[i + 1].startOffset
+                      }
+                      return min(seg.mergedDuration, start + 2.5)
+                    }()
+                    ranges.append((start, end))
+                  }
+                  if let vp = try? Self.extractVoiceprint(
+                    fromSamples: segSamples,
+                    timeRanges: ranges.isEmpty ? nil : ranges,
+                    embModel: sharedModel,
+                    minActiveSamples: Self.minActiveSamplesForManualEnrollment)
+                  {
+                    segMap[spkKey] = CachedSpeakerEmbedding(
+                      embedding: vp.embedding, activeSeconds: vp.activeSeconds)
+                  }
+                }
               }
-              return min(seg.mergedDuration, start + 2.5)
-            }()
-            ranges.append((start, end))
-          }
-          if let emb = try? extractEmbedding(
-            fromSamples: segSamples, timeRanges: ranges.isEmpty ? nil : ranges)
-          {
-            segMap[spkKey] = emb
+              if !segMap.isEmpty {
+                localOut[seg.id] = segMap
+              }
+            }
+            return localOut
           }
         }
+        var merged: [String: [String: CachedSpeakerEmbedding]] = [:]
+        for await partial in group {
+          for (segID, spkMap) in partial { merged[segID] = spkMap }
+        }
+        return merged
       }
-      if !segMap.isEmpty {
-        result[seg.id] = segMap
+
+      for (segID, spkMap) in batchMap {
+        allResults[segID] = spkMap
       }
+      if let onBatch, !batchMap.isEmpty {
+        await onBatch(batchMap)
+      }
+      batchStart = batchEnd
     }
-    return result
+
+    return allResults
   }
 
-  /// Identifies already-diarized (e.g. cloud Gemini/OpenAI) generic speakers against saved voiceprint
-  /// profiles by extracting per-speaker WeSpeaker embeddings over each speaker's speaking intervals.
+  /// Extracts per-speaker WeSpeaker v2 embeddings for already-diarized (e.g. cloud Gemini/OpenAI)
+  /// generic speakers AND matches them against saved `profiles` in one pass. Even when `profiles`
+  /// is empty, passing `cacheEmbeddingsEvenIfNoProfiles: true` caches every speaker's 256-dim vector
+  /// during recording so later naming/calibration is instant (< 10 ms) with zero audio re-processing.
   func identifyNamedSpeakers(
     in lines: [TranscriptLine],
     audioURL: URL,
     profiles: [VoiceprintProfile],
+    cacheEmbeddingsEvenIfNoProfiles: Bool = false,
     onProgress: (@Sendable (Double) -> Void)? = nil
-  ) async throws -> (lines: [TranscriptLine], speakerEmbeddings: [String: [Float]]) {
-    guard !lines.isEmpty, !profiles.isEmpty else { return (lines, [:]) }
+  ) async throws -> (lines: [TranscriptLine], speakerEmbeddings: [String: CachedSpeakerEmbedding]) {
+    guard !lines.isEmpty else { return (lines, [:]) }
+    guard !profiles.isEmpty || cacheEmbeddingsEvenIfNoProfiles else { return (lines, [:]) }
+
     var rangesBySpeaker: [String: [(start: Double, end: Double)]] = [:]
     for (idx, line) in lines.enumerated() {
       guard let spk = SpeakerIdentity.normalize(line.speaker),
@@ -515,17 +682,29 @@ actor LocalSpeakerDiarizer {
     }
     guard !rangesBySpeaker.isEmpty else { return (lines, [:]) }
 
-    var embeddings: [String: [Float]] = [:]
+    try await ensureModelsLoaded(onProgress: onProgress)
+    guard let embModel = embeddingModel else { return (lines, [:]) }
+    let allSamples = try Self.loadMono16kFloat(from: audioURL)
+
+    var embeddings: [String: CachedSpeakerEmbedding] = [:]
     for (spk, ranges) in rangesBySpeaker {
-      if let emb = try await extractSingleSpeakerEmbedding(
-        audioURL: audioURL, timeRanges: ranges, onProgress: onProgress)
+      if let vp = try? Self.extractVoiceprint(
+        fromSamples: allSamples,
+        timeRanges: ranges,
+        embModel: embModel,
+        minActiveSamples: Self.minActiveSamplesForManualEnrollment)
       {
-        embeddings[spk] = emb
+        embeddings[spk] = CachedSpeakerEmbedding(
+          embedding: vp.embedding, activeSeconds: vp.activeSeconds)
       }
     }
     guard !embeddings.isEmpty else { return (lines, [:]) }
+    guard !profiles.isEmpty else { return (lines, embeddings) }
 
-    let matched = VoiceprintStore.matchClusterEmbeddings(embeddings, profiles: profiles)
+    let vecs = embeddings.mapValues(\.embedding)
+    let durs = embeddings.mapValues(\.activeSeconds)
+    let matched = VoiceprintStore.matchClusterEmbeddings(
+      vecs, profiles: profiles, activeSecondsBySpeaker: durs)
     guard !matched.isEmpty else { return (lines, embeddings) }
 
     let renamedLines = lines.map { line -> TranscriptLine in
@@ -536,11 +715,54 @@ actor LocalSpeakerDiarizer {
       }
       return line
     }
-    var remapped: [String: [Float]] = [:]
-    for (spk, emb) in embeddings {
-      remapped[matched[spk]?.name ?? spk] = emb
+    var remapped: [String: CachedSpeakerEmbedding] = [:]
+    for (spk, cached) in embeddings {
+      remapped[matched[spk]?.name ?? spk] = cached
     }
     return (renamedLines, remapped)
+  }
+
+  /// Aligns pre-computed `DiarizationOutput` (from parallel recording-time CoreML inference) onto
+  /// ASR `TranscriptLine`s and resolves saved voiceprint names in < 1 ms.
+  static func applyPrecomputedDiarization(
+    _ output: DiarizationOutput,
+    to lines: [TranscriptLine],
+    profiles: [VoiceprintProfile]
+  ) -> (lines: [TranscriptLine], speakerEmbeddings: [String: CachedSpeakerEmbedding]) {
+    guard !lines.isEmpty, !output.spans.isEmpty else { return (lines, [:]) }
+    let aligned = alignSpeakersWithMapping(lines: lines, spans: output.spans)
+    var canonicalEmbeddings: [String: CachedSpeakerEmbedding] = [:]
+    for (rawSpk, canonicalSpk) in aligned.speakerMap {
+      if let emb = output.speakerEmbeddings[rawSpk] {
+        let dur = output.speakerActiveSeconds[rawSpk]
+          ?? output.spans.filter { $0.speaker == rawSpk }.reduce(0.0) { $0 + $1.duration }
+        canonicalEmbeddings[canonicalSpk] = CachedSpeakerEmbedding(
+          embedding: emb, activeSeconds: dur)
+      }
+    }
+    guard !profiles.isEmpty, !canonicalEmbeddings.isEmpty else {
+      return (aligned.lines, canonicalEmbeddings)
+    }
+    let vecs = canonicalEmbeddings.mapValues(\.embedding)
+    let durs = canonicalEmbeddings.mapValues(\.activeSeconds)
+    let matched = VoiceprintStore.matchClusterEmbeddings(
+      vecs, profiles: profiles, activeSecondsBySpeaker: durs)
+    guard !matched.isEmpty else {
+      return (aligned.lines, canonicalEmbeddings)
+    }
+    let renamedLines = aligned.lines.map { line -> TranscriptLine in
+      if let spk = line.speaker, let profile = matched[spk] {
+        return TranscriptLine(
+          startOffset: line.startOffset, endOffset: line.endOffset,
+          wallClock: line.wallClock, text: line.text, speaker: profile.name)
+      }
+      return line
+    }
+    var remappedEmbeddings: [String: CachedSpeakerEmbedding] = [:]
+    for (spk, cached) in canonicalEmbeddings {
+      remappedEmbeddings[matched[spk]?.name ?? spk] = cached
+    }
+    return (renamedLines, remappedEmbeddings)
   }
 
   private struct WindowEmbeddingSample {
@@ -637,17 +859,33 @@ actor LocalSpeakerDiarizer {
 
       guard cleanCounts.contains(where: { $0 >= Self.minActiveCleanFrames }) else { continue }
 
-      // 3. WeSpeaker ResNet34-LM -> [3][256] L2-normalized embeddings in one ANE call
-      let embeddings = try runEmbedding(chunk: padded, masks: cleanMasks, model: embModel)
+      // 3. Extract each active local speaker's isolated clean PCM and embed via active-speech tiled
+      // WeSpeaker v2 so neither zero-padding nor a second speaker's frames distort utterance CMVN.
+      let stepSamples = Double(Self.windowSamples) / Double(Self.numFrames)
       for s in 0..<Self.numLocalSpeakers {
         guard cleanCounts[s] >= Self.minActiveCleanFrames else { continue }
-        if let norm = Self.l2Normalize(embeddings[s]) {
+        var speakerPCM: [Float] = []
+        speakerPCM.reserveCapacity(Int(Double(cleanCounts[s]) * stepSamples) + 512)
+        for f in 0..<validFrames where cleanMasks[s][f] > 0.5 {
+          let lo = min(validCount, Int((Double(f) * stepSamples).rounded(.down)))
+          let hi = min(validCount, Int((Double(f + 1) * stepSamples).rounded(.up)))
+          if hi > lo {
+            speakerPCM.append(contentsOf: samples[(startSample + lo)..<(startSample + hi)])
+          }
+        }
+        guard speakerPCM.count >= 4_000 else { continue }
+        if let vp = try? Self.extractVoiceprint(
+          fromSamples: speakerPCM,
+          timeRanges: nil,
+          embModel: embModel,
+          minActiveSamples: 4_000)
+        {
           embeddingSamples.append(
             WindowEmbeddingSample(
               windowIndex: winIdx,
               localSpeaker: s,
-              embedding: norm,
-              weight: Float(cleanCounts[s])))
+              embedding: vp.embedding,
+              weight: Float(max(cleanCounts[s], Int(vp.activeSeconds / Self.frameStepSeconds)))))
         }
       }
     }
@@ -765,12 +1003,19 @@ actor LocalSpeakerDiarizer {
     }
     closeRun(at: totalGridFrames)
     var speakerEmbeddings: [String: [Float]] = [:]
+    var speakerActiveSeconds: [String: Double] = [:]
     for (clusterID, orderedNum) in firstSeenOrder {
+      let label = "spk_\(orderedNum)"
       if let centroid = clusterCentroids[clusterID] {
-        speakerEmbeddings["spk_\(orderedNum)"] = centroid
+        speakerEmbeddings[label] = centroid
       }
+      let activeFrames = frameSpeaker.reduce(0) { $0 + ($1 == clusterID ? 1 : 0) }
+      speakerActiveSeconds[label] = Double(activeFrames) * Self.frameStepSeconds
     }
-    return DiarizationOutput(spans: spans, speakerEmbeddings: speakerEmbeddings)
+    return DiarizationOutput(
+      spans: spans,
+      speakerEmbeddings: speakerEmbeddings,
+      speakerActiveSeconds: speakerActiveSeconds)
   }
 
   // MARK: - CoreML Inference Helpers
@@ -821,6 +1066,12 @@ actor LocalSpeakerDiarizer {
   }
 
   private func runEmbedding(chunk: [Float], masks: [[Float]], model: MLModel) throws -> [[Float]] {
+    try Self.runEmbeddingStatic(chunk: chunk, masks: masks, model: model)
+  }
+
+  private static func runEmbeddingStatic(
+    chunk: [Float], masks: [[Float]], model: MLModel
+  ) throws -> [[Float]] {
     let waveArr = try MLMultiArray(
       shape: [NSNumber(value: Self.numLocalSpeakers), NSNumber(value: Self.windowSamples)],
       dataType: .float32)

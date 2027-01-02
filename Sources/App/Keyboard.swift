@@ -369,9 +369,10 @@ struct Focus {
 
   func send(_ shortcut: Shortcut, isGlobalHotkey: Bool = false, recheck: Bool = true) -> Bool {
     let started = uptimeMS()
+    let isModifiedSpace = shortcut.key == 49 && !shortcut.effectiveSidedModifiers.isEmpty
     let allowedGlobal =
       isGlobalHotkey || shortcut.standalone != nil || shortcut.isModifierChord
-      || shortcut.isFunctionKey || shortcut.usesFn
+      || shortcut.isFunctionKey || shortcut.usesFn || isModifiedSpace
     guard !globalTrigger || allowedGlobal else {
       return false
     }

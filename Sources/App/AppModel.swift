@@ -502,8 +502,9 @@ final class AppModel: ObservableObject {
 
   private func isGlobalAction(_ action: TapAction, key: Shortcut) -> Bool {
     if key == Shortcut(36) { return false }
+    let isModifiedSpace = key.key == 49 && !key.effectiveSidedModifiers.isEmpty
     return action == .dictate || key.standalone != nil || key.isModifierChord
-      || key.isFunctionKey || key.usesFn
+      || key.isFunctionKey || key.usesFn || isModifiedSpace
   }
 
   private func target(_ action: TapAction, at time: Int) -> Focus? {

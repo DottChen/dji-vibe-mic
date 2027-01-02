@@ -190,6 +190,18 @@ extension MenuApp {
     Focus.post(df5Events, for: doubleF5, emit: { _ in }) { delay, _ in f5Delays.append(delay) }
     precondition(f5Delays == [28, 100, 128])
 
+    // Modifier + Space shortcuts (⌃Space, ⌥Space, ⌘Space, fn+Space) including L/R side bits.
+    let ctrlSpace = Shortcut(49, sided: .leftControl)
+    precondition(ctrlSpace.valid && ctrlSpace.keycaps(in: .chinese) == ["左⌃", "空格"])
+    let ctrlSpaceEv = Focus.events(for: ctrlSpace)
+    precondition(ctrlSpaceEv.map { $0.getIntegerValueField(.keyboardEventKeycode) } == [59, 49, 49, 59])
+    precondition(ctrlSpaceEv[1].flags.contains(.maskControl) && ctrlSpaceEv[1].flags.rawValue & 0x0001 == 0x0001)
+    let fnSpace = Shortcut(49, sided: .fn)
+    precondition(fnSpace.valid && fnSpace.usesFn && fnSpace.keycaps(in: .chinese) == ["fn", "空格"])
+    let fnSpaceEv = Focus.events(for: fnSpace)
+    precondition(fnSpaceEv.map { $0.getIntegerValueField(.keyboardEventKeycode) } == [63, 49, 49, 63])
+    precondition(fnSpaceEv[1].flags.contains(.maskSecondaryFn))
+
     precondition(UpdateVersion("0.2.0")! < UpdateVersion("0.2.1")!)
     precondition(UpdateVersion("v0.2.9")! < UpdateVersion("v0.10.0")!)
     precondition(UpdateVersion("mic3-v0.2.0")! == UpdateVersion("0.2.0")!)
@@ -915,9 +927,28 @@ extension MenuApp {
       precondition(hp.cleaned == indepMic, "Headphone passthrough must leave mic samples untouched")
     }
 
-    // 17. Voiceprint profile enrollment, 1-to-1 cosine matching, ambiguity guard, named speakers,
-    // and multi-day discovery.
+    // 17. Voiceprint v2 active-speech tiling, continuous feedback calibration (positive + negative
+    // feedback, exact segmentID undo, hard-negative rejection, per-profile adaptive threshold, legacy
+    // v1 guard, auto-recalibration preserving manualSpeakers), and v2 compact sidecar cache.
     do {
+      // 17a. Active-speech extraction, RMS normalization, and 10s crossfaded tiling helpers.
+      var syntheticSpeech = [Float](repeating: 0, count: 16_000)  // 1s silence
+      for i in 0..<24_000 {  // 1.5s active 220Hz speech-like tone
+        syntheticSpeech.append(0.05 * sinf(Float(2 * Double.pi * 220.0 * Double(i) / 16_000.0)))
+      }
+      syntheticSpeech.append(contentsOf: [Float](repeating: 0, count: 16_000))  // 1s silence
+      let activeOnly = LocalSpeakerDiarizer.extractActiveSpeech(syntheticSpeech)
+      precondition(
+        activeOnly.count >= 22_000 && activeOnly.count <= 28_000,
+        "Expected ~1.5s active speech, got \(activeOnly.count) samples")
+      let normSpeech = LocalSpeakerDiarizer.rmsNormalize(activeOnly, targetRMS: 0.08)
+      let normRMS = sqrt(normSpeech.reduce(Float(0)) { $0 + $1 * $1 } / Float(normSpeech.count))
+      precondition(abs(normRMS - 0.08) < 0.01, "Expected RMS ~0.08, got \(normRMS)")
+      let tiled = LocalSpeakerDiarizer.tileToWindow(normSpeech, windowCount: 160_000)
+      precondition(tiled.count == 160_000)
+      let tailEnergy = tiled.suffix(16_000).reduce(Float(0)) { $0 + abs($1) }
+      precondition(tailEnergy > 100, "Tiled 10s window must have no zero-padded tail")
+
       let tmpDir = FileManager.default.temporaryDirectory
         .appendingPathComponent("vibemic-vp-test-\(UUID().uuidString)", isDirectory: true)
       defer { try? FileManager.default.removeItem(at: tmpDir) }
@@ -933,22 +964,23 @@ extension MenuApp {
       var embUnknown = [Float](repeating: 0, count: 256)
       embUnknown[2] = 1.0
 
-      let pA = store.enroll(name: "Dott", embedding: embA)!
-      let pB = store.enroll(name: "张三", embedding: embB)!
-      precondition(pA.colorIndex != pB.colorIndex)
+      let pA = store.enroll(name: "Dott", embedding: embA, source: "mic")!
+      let pB = store.enroll(name: "张三", embedding: embB, source: "mic")!
+      precondition(pA.colorIndex != pB.colorIndex && !pA.needsRecalibration)
       precondition(store.allProfiles().count == 2)
 
-      // Incremental centroid update keeps sampleCount incrementing and persists to disk.
+      // Incremental prototype update keeps sampleCount incrementing and persists to disk.
       var embA2 = [Float](repeating: 0, count: 256)
       embA2[0] = 0.96
       embA2[3] = 0.28
-      let updatedA = store.enroll(name: "dott", embedding: embA2)!
+      let updatedA = store.enroll(name: "dott", embedding: embA2, source: "timeline", segmentID: "seg-a2")!
       precondition(updatedA.sampleCount == 2)
       let reloaded = VoiceprintStore(fileURL: storeURL)
       precondition(reloaded.allProfiles().count == 2)
       precondition(reloaded.profile(named: "Dott")?.sampleCount == 2)
 
-      // Matching: close vector matches Dott, orthogonal vector stays unmatched, 1-to-1 prevents duplicates.
+      // Matching: close vector matches Dott, orthogonal vector stays unmatched, 1-to-1 prevents duplicates,
+      // and ultra-short (< 0.85s) clips stay generic to prevent false attribution.
       var probeA = [Float](repeating: 0, count: 256)
       probeA[0] = 0.95
       probeA[4] = 0.31
@@ -962,6 +994,12 @@ extension MenuApp {
       precondition(matched["spk_2"] == nil, "Same profile must never match two clusters in one clip")
       precondition(matched["spk_3"] == nil, "Unrelated voice must remain generic")
 
+      let tooShort = VoiceprintStore.matchClusterEmbeddings(
+        ["spk_1": probeA],
+        profiles: reloaded.allProfiles(),
+        activeSecondsBySpeaker: ["spk_1": 0.55])
+      precondition(tooShort.isEmpty, "Ultra-short < 0.85s clip must not auto-match")
+
       // Ambiguity margin guard: equidistant vector between Dott and 张三 stays generic.
       var halfway = [Float](repeating: 0, count: 256)
       halfway[0] = 0.7071
@@ -969,6 +1007,41 @@ extension MenuApp {
       let ambig = VoiceprintStore.matchClusterEmbeddings(
         ["spk_1": halfway], profiles: reloaded.allProfiles())
       precondition(ambig.isEmpty, "Ambiguous midpoint embedding must not mislabel")
+
+      // Continuous calibration: suppose a stranger `embStranger` was marginally close to Dott
+      // (cosDist ≈ 0.25, below 0.34 threshold -> would false-match Dott!). User clicks "不是 Dott":
+      // hard negative + adaptive threshold tightening immediately reject `embStranger` AND similar clips!
+      var embStranger = [Float](repeating: 0, count: 256)
+      embStranger[0] = 0.75
+      embStranger[6] = sqrt(1.0 - 0.75 * 0.75)  // cosDist to embA = 0.25
+      let beforeReject = VoiceprintStore.matchClusterEmbeddings(
+        ["spk_1": embStranger], profiles: reloaded.allProfiles())
+      precondition(beforeReject["spk_1"]?.name == "dott", "Expected marginal stranger to initially trigger Dott")
+
+      let rejectFeedback = reloaded.recordCorrection(
+        fromOldName: "dott", toNewName: nil, embedding: embStranger, segmentID: "seg-false-1",
+        source: "reject")
+      precondition(rejectFeedback.rejectedProfile?.hardNegatives.count == 1)
+      precondition(rejectFeedback.rejectedProfile?.correctionCount == 1)
+      precondition((rejectFeedback.rejectedProfile?.calibratedThreshold ?? 1.0) <= 0.25)
+
+      let afterReject = VoiceprintStore.matchClusterEmbeddings(
+        ["spk_1": embStranger], profiles: reloaded.allProfiles())
+      precondition(afterReject.isEmpty, "Hard negative feedback must immediately block repeated false match")
+      // Real Dott (probeA, dist ~0.05) still matches Dott cleanly!
+      let realStillMatches = VoiceprintStore.matchClusterEmbeddings(
+        ["spk_1": probeA], profiles: reloaded.allProfiles())
+      precondition(realStillMatches["spk_1"]?.name == "dott")
+
+      // Legacy v1 profile (embeddingVersion == 1) must be paused from auto-matching until recalibrated,
+      // and cleanly upgraded to v2 on first confirmation/enrollment.
+      let legacyProfile = VoiceprintProfile(
+        id: "legacy-v1", name: "旧版", embedding: embUnknown, sampleCount: 3, colorIndex: 4,
+        updatedAt: Date(), embeddingVersion: 1)
+      precondition(legacyProfile.needsRecalibration)
+      precondition(
+        VoiceprintStore.matchClusterEmbeddings(["spk_1": embUnknown], profiles: [legacyProfile]).isEmpty,
+        "Stale v1 profile must never auto-match clean v2 embeddings")
 
       // Custom speaker names vs generic IDs & Markdown/Summarizer propagation.
       precondition(SpeakerIdentity.customName(for: "spk_1") == nil)
@@ -1010,8 +1083,7 @@ extension MenuApp {
       reloaded.delete(id: pA.id)
       precondition(reloaded.allProfiles().count == 1)
 
-      // Historical backfill: uncached generic & untagged segments receive freshly extracted embeddings,
-      // matching speakers are renamed in manifest + Markdown, while unmatched embeddings stay cached.
+      // Historical backfill + auto-recalibration preserving manualSpeakers + v2 cache round-trip.
       let histRoot = tmpDir.appendingPathComponent("hist", isDirectory: true)
       let histDay = "2026-12-30"
       let histSegGeneric = DailySegment(
@@ -1031,17 +1103,32 @@ extension MenuApp {
           TranscriptLine(startOffset: 0, endOffset: 4, wallClock: Date(), text: "我来说一句", speaker: nil)
         ],
         transcriptError: nil, speakerEmbeddings: nil)
-      let histSegUnmatchedUntagged = DailySegment(
+      let histSegAutoMislabeled = DailySegment(
         id: "hist-3", source: .live, sourceDetail: nil,
         startDate: Date().addingTimeInterval(30), endDate: Date().addingTimeInterval(35),
         rawDuration: 5, voicedDuration: 4, mergedOffset: 10, mergedDuration: 4,
         transcript: [
-          TranscriptLine(startOffset: 0, endOffset: 4, wallClock: Date(), text: "陌生人发言", speaker: nil)
+          TranscriptLine(startOffset: 0, endOffset: 4, wallClock: Date(), text: "陌生人误判", speaker: "李四")
         ],
-        transcriptError: nil, speakerEmbeddings: nil)
+        transcriptError: nil, speakerEmbeddings: nil, manualSpeakers: nil)
+      let histSegManualLocked = DailySegment(
+        id: "hist-4", source: .live, sourceDetail: nil,
+        startDate: Date().addingTimeInterval(40), endDate: Date().addingTimeInterval(45),
+        rawDuration: 5, voicedDuration: 4, mergedOffset: 14, mergedDuration: 4,
+        transcript: [
+          TranscriptLine(startOffset: 0, endOffset: 4, wallClock: Date(), text: "手动锁定", speaker: "李四")
+        ],
+        transcriptError: nil, speakerEmbeddings: nil, manualSpeakers: ["李四"])
       try? DailyStorage.saveManifest(
-        DailyManifest(dayKey: histDay, segments: [histSegGeneric, histSegUntagged, histSegUnmatchedUntagged]),
+        DailyManifest(
+          dayKey: histDay,
+          segments: [histSegGeneric, histSegUntagged, histSegAutoMislabeled, histSegManualLocked]),
         root: histRoot)
+
+      // Verify legacy unversioned v1 .voiceprints.json is safely ignored by v2 loader.
+      let cachePath = DayEmbeddingCache.cacheURL(root: histRoot, dayKey: histDay)
+      try? Data("{\"hist-1\":{\"spk_1\":\"AAAA\"}}".utf8).write(to: cachePath)
+      precondition(DayEmbeddingCache.load(root: histRoot, dayKey: histDay).isEmpty)
 
       let sem = DispatchSemaphore(value: 0)
       let actor = DailyPipelineActor()
@@ -1050,23 +1137,58 @@ extension MenuApp {
         let res = await actor.applyVoiceprintsAndEmbeddings(
           dayKey: histDay,
           extractedEmbeddings: [
-            "hist-1": ["spk_1": embB, "spk_2": embUnknown],
-            "hist-2": ["spk_1": embB],
-            "hist-3": ["spk_1": embUnknown],
+            "hist-1": [
+              "spk_1": CachedSpeakerEmbedding(embedding: embB, activeSeconds: 3.0),
+              "spk_2": CachedSpeakerEmbedding(embedding: embUnknown, activeSeconds: 3.0),
+            ],
+            "hist-2": ["spk_1": CachedSpeakerEmbedding(embedding: embB, activeSeconds: 4.0)],
+            "hist-3": ["李四": CachedSpeakerEmbedding(embedding: embUnknown, activeSeconds: 4.0)],
+            "hist-4": ["李四": CachedSpeakerEmbedding(embedding: embUnknown, activeSeconds: 4.0)],
           ],
           profiles: activeProfiles,
+          reevaluateAutoLabeled: true,
           root: histRoot,
           language: .chinese)
-        precondition(res.matchedSegmentCount == 2)
+        // hist-1 spk_1 -> 李四, hist-2 -> 李四, hist-3 auto-mislabeled 李四 -> reverted to spk_1,
+        // hist-4 manually locked 李四 -> stays 李四!
+        precondition(res.matchedSegmentCount == 3)
         precondition(res.manifest.segments[0].transcript?[0].speaker == "李四")
         precondition(res.manifest.segments[0].transcript?[1].speaker == "spk_2")
-        precondition(res.manifest.segments[0].speakerEmbeddings?["李四"] != nil)
-        precondition(res.manifest.segments[0].speakerEmbeddings?["spk_2"] != nil)
+        precondition(res.manifest.segments[0].speakerEmbeddings == nil)
         precondition(res.manifest.segments[1].transcript?[0].speaker == "李四")
-        precondition(res.manifest.segments[2].transcript?[0].speaker == nil)
-        precondition(res.manifest.segments[2].speakerEmbeddings?["spk_1"] != nil)
+        precondition(
+          res.manifest.segments[2].transcript?[0].speaker == "spk_1",
+          "Auto-mislabeled segment must revert to generic when re-evaluated")
+        precondition(
+          res.manifest.segments[3].transcript?[0].speaker == "李四",
+          "Manually confirmed speaker must remain locked during auto-recalibration")
+
+        let cached = DayEmbeddingCache.load(root: histRoot, dayKey: histDay)
+        precondition(cached["hist-1"]?["李四"]?.embedding.count == 256)
+        precondition(cached["hist-1"]?["spk_2"]?.embedding.count == 256)
+        precondition(cached["hist-3"]?["spk_1"]?.embedding.count == 256)
+
+        // Verify exact bit-level Base64 Float32 round-trip.
+        let sampleVec: [Float] = [0.123456, -0.987654, 0.0, 1.0, -0.5]
+        let rt = DayEmbeddingCache.decodeBase64Floats(DayEmbeddingCache.encodeBase64Floats(sampleVec))
+        precondition(rt == sampleVec)
+
+        // Instant zero-audio follow-up naming: enroll embUnknown as "王五" -> matches hist-1 spk_2 & hist-3
+        // purely from cached v2 .voiceprints.json with empty extractedEmbeddings!
+        let pC = reloaded.enroll(name: "王五", embedding: embUnknown)!
+        let fastRes = await actor.applyVoiceprintsAndEmbeddings(
+          dayKey: histDay, extractedEmbeddings: [:], profiles: reloaded.allProfiles(),
+          reevaluateAutoLabeled: true, root: histRoot, language: .chinese)
+        precondition(pC.name == "王五")
+        precondition(fastRes.matchedSegmentCount == 2)
+        precondition(fastRes.manifest.segments[0].transcript?[1].speaker == "王五")
+        precondition(fastRes.manifest.segments[2].transcript?[0].speaker == "王五")
+        precondition(fastRes.manifest.segments[3].transcript?[0].speaker == "李四")
+
         let md = (try? String(contentsOf: DailyStorage.markdownURL(root: histRoot, dayKey: histDay), encoding: .utf8)) ?? ""
-        precondition(md.contains("**李四**：第一句") && md.contains("**李四**：我来说一句"))
+        precondition(
+          md.contains("**李四**：第一句") && md.contains("**王五**：第二句")
+            && md.contains("**李四**：我来说一句") && md.contains("**王五**：陌生人误判"))
         sem.signal()
       }
       sem.wait()
@@ -1522,7 +1644,52 @@ extension MenuApp {
         print("Single-speaker distinct labels:", monoDistinct, "spans:", monoSpans)
         precondition(monoDistinct.count == 1, "Expected 1 speaker for single-voice clip, got \(monoDistinct)")
 
-        print("PASS real CoreML ANE speaker diarization (2-speaker A-B-A separation + 1-speaker consistency)")
+        // Cross-duration voiceprint verification & unseen-speaker rejection (proves CMVN fix!).
+        let vpStore = VoiceprintStore(fileURL: tempRoot.appendingPathComponent("vp-e2e.json"))
+        let t1URL = tempRoot.appendingPathComponent("samantha-enroll.wav")
+        try writeWAV([Float](repeating: 0, count: 6_400) + turn1 + [Float](repeating: 0, count: 6_400), to: t1URL)
+        let d1URL = tempRoot.appendingPathComponent("daniel-enroll.wav")
+        try writeWAV([Float](repeating: 0, count: 6_400) + turn2 + [Float](repeating: 0, count: 6_400), to: d1URL)
+        let samShort = try synthPCM(voice: "Samantha", text: "Yes, let us ship it today.")
+        let samShortURL = tempRoot.appendingPathComponent("samantha-short.wav")
+        try writeWAV([Float](repeating: 0, count: 6_400) + samShort + [Float](repeating: 0, count: 6_400), to: samShortURL)
+        let unseenKaren = try synthPCM(
+          voice: "Karen",
+          text: "Good afternoon team, here is an unrelated status update from a new speaker.")
+        let karenURL = tempRoot.appendingPathComponent("karen-unseen.wav")
+        try writeWAV([Float](repeating: 0, count: 6_400) + unseenKaren + [Float](repeating: 0, count: 6_400), to: karenURL)
+
+        let samVP = try await LocalSpeakerDiarizer.shared.extractSingleSpeakerVoiceprint(audioURL: t1URL)!
+        let danVP = try await LocalSpeakerDiarizer.shared.extractSingleSpeakerVoiceprint(audioURL: d1URL)!
+        let samShortVP = try await LocalSpeakerDiarizer.shared.extractSingleSpeakerVoiceprint(audioURL: samShortURL)!
+        let karenVP = try await LocalSpeakerDiarizer.shared.extractSingleSpeakerVoiceprint(audioURL: karenURL)!
+
+        _ = vpStore.enroll(name: "Samantha", embedding: samVP.embedding, source: "mic")
+        _ = vpStore.enroll(name: "Daniel", embedding: danVP.embedding, source: "mic")
+        let profiles = vpStore.allProfiles()
+
+        let dSamShort = LocalSpeakerDiarizer.cosineDistance(samVP.embedding, samShortVP.embedding)
+        let dSamDan = LocalSpeakerDiarizer.cosineDistance(samVP.embedding, danVP.embedding)
+        let dKarenSam = LocalSpeakerDiarizer.cosineDistance(karenVP.embedding, samVP.embedding)
+        let dKarenDan = LocalSpeakerDiarizer.cosineDistance(karenVP.embedding, danVP.embedding)
+        print(
+          String(
+            format: "Real WeSpeaker v2 distances: same(Sam long vs 2s)=%.4f, diff(Sam vs Dan)=%.4f, unseen(Karen vs Sam)=%.4f, unseen(Karen vs Dan)=%.4f",
+            dSamShort, dSamDan, dKarenSam, dKarenDan))
+
+        let shortMatch = VoiceprintStore.matchClusterEmbeddings(
+          ["spk_1": samShortVP.embedding], profiles: profiles,
+          activeSecondsBySpeaker: ["spk_1": samShortVP.activeSeconds])
+        precondition(shortMatch["spk_1"]?.name == "Samantha", "Short 2s same-speaker clip must match Samantha")
+
+        let unseenMatch = VoiceprintStore.matchClusterEmbeddings(
+          ["spk_1": karenVP.embedding], profiles: profiles,
+          activeSecondsBySpeaker: ["spk_1": karenVP.activeSeconds])
+        precondition(
+          unseenMatch.isEmpty,
+          "Unseen new speaker (Karen) must NOT false-match Samantha or Daniel, got \(unseenMatch)")
+
+        print("PASS real CoreML ANE speaker diarization + v2 cross-duration matching + unseen speaker rejection")
       } catch {
         failure = error
       }
