@@ -80,7 +80,7 @@ nonisolated struct GitHubRelease: Decodable, Sendable {
 }
 
 final class Updater {
-  nonisolated static let repository = "DottChen/dji-vibe-mic"
+  nonisolated static let repository = "lovin-studio/dji-vibe-mic"
 
   private var busy = false
   private var progressPanel: NSPanel?

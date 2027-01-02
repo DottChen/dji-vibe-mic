@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-REPO="${GITHUB_REPO:-DottChen/dji-vibe-mic}"
+REPO="${GITHUB_REPO:-lovin-studio/dji-vibe-mic}"
 SIGN_IDENTITY="${SIGN_IDENTITY:-}"
 PUBLISH=false
 NEW_VERSION=""
@@ -23,7 +23,7 @@ Optional environment variables:
   SIGN_IDENTITY   Codesigning identity (auto-detects single Developer ID Application cert if unset)
   NOTARY_PROFILE  Keychain profile from `xcrun notarytool store-credentials` to notarize & staple
   NOTARY_KEYCHAIN Optional keychain path holding NOTARY_PROFILE (used by CI temporary keychains)
-  GITHUB_REPO     GitHub repo for --publish (default: DottChen/dji-vibe-mic)
+  GITHUB_REPO     GitHub repo for --publish (default: lovin-studio/dji-vibe-mic)
 EOF
             exit 0
             ;;
